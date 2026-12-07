@@ -366,8 +366,12 @@ class ImageLocalizer:
         manifest: ImageLocalizationManifest,
         output_path: Path,
     ) -> Path:
-        """Erase source Japanese text cleanly (preserving arrows/borders) and render Chinese text."""
-        import cv2  # type: ignore[import-not-found]
+        """Erase source text cleanly (preserving arrows/borders) and render Chinese text."""
+        cv2: Any
+        try:
+            import cv2  # type: ignore[import-not-found,no-redef]
+        except ImportError:
+            cv2 = None
 
         pil_img = Image.open(manifest.source_image).convert("RGB")
         arr = np.array(pil_img)
@@ -401,14 +405,19 @@ class ImageLocalizer:
                     continue
 
                 if reg.erase_mode == "inpaint_full_box":
-                    inpaint_mask[ey0:ey1, ex0:ex1] = 255
-                    inpaint_radius = 6
+                    if cv2 is not None:
+                        inpaint_mask[ey0:ey1, ex0:ex1] = 255
+                        inpaint_radius = 6
+                    else:
+                        arr[ey0:ey1, ex0:ex1] = reg.bg_rgb
                     continue
 
                 if reg.erase_mode == "pill_bg":
-                    # Fully inpaint original Japanese box cleanly first; Pass 2 renders a crisp pill behind Chinese text
-                    inpaint_mask[ey0:ey1, ex0:ex1] = 255
-                    inpaint_radius = 6
+                    if cv2 is not None:
+                        inpaint_mask[ey0:ey1, ex0:ex1] = 255
+                        inpaint_radius = 6
+                    else:
+                        arr[ey0:ey1, ex0:ex1] = reg.bg_rgb
                     continue
 
                 patch = arr[ey0:ey1, ex0:ex1]
@@ -423,45 +432,44 @@ class ImageLocalizer:
                 dist_bg = np.linalg.norm(patch.astype(np.float32) - bg, axis=2)
                 ink = (dist_bg > ink_thresh).astype(np.uint8) * 255
 
-                # Morphological straight-line protection: ONLY protect genuine long gridlines/borders
-                # spanning >=85% of box width (and >=48px) or >=90% of box height (and >=48px),
-                # never short CJK character strokes or anti-aliasing halos.
-                ph_box, pw_box = ink.shape
-                protected_lines = np.zeros_like(ink)
-                h_len = max(48, int(pw_box * 0.85))
-                v_len = max(48, int(ph_box * 0.90))
-                if pw_box >= h_len:
-                    h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (h_len, 1))
-                    protected_lines = cv2.bitwise_or(
-                        protected_lines, cv2.morphologyEx(ink, cv2.MORPH_OPEN, h_kernel)
-                    )
-                if ph_box >= v_len:
-                    v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, v_len))
-                    protected_lines = cv2.bitwise_or(
-                        protected_lines, cv2.morphologyEx(ink, cv2.MORPH_OPEN, v_kernel)
-                    )
+                if cv2 is not None:
+                    ph_box, pw_box = ink.shape
+                    protected_lines = np.zeros_like(ink)
+                    h_len = max(48, int(pw_box * 0.85))
+                    v_len = max(48, int(ph_box * 0.90))
+                    if pw_box >= h_len:
+                        h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (h_len, 1))
+                        protected_lines = cv2.bitwise_or(
+                            protected_lines, cv2.morphologyEx(ink, cv2.MORPH_OPEN, h_kernel)
+                        )
+                    if ph_box >= v_len:
+                        v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, v_len))
+                        protected_lines = cv2.bitwise_or(
+                            protected_lines, cv2.morphologyEx(ink, cv2.MORPH_OPEN, v_kernel)
+                        )
 
-                erase_mask = cv2.bitwise_and(ink, cv2.bitwise_not(protected_lines))
+                    erase_mask = cv2.bitwise_and(ink, cv2.bitwise_not(protected_lines))
 
-                # Dilate erase mask slightly to wipe anti-aliasing halos cleanly without touching straight gridlines
-                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-                dilated = cv2.dilate(erase_mask, kernel, iterations=1)
-                if np.any(protected_lines > 0):
-                    dilated[protected_lines > 0] = 0
+                    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+                    dilated = cv2.dilate(erase_mask, kernel, iterations=1)
+                    if np.any(protected_lines > 0):
+                        dilated[protected_lines > 0] = 0
+                else:
+                    dilated = ink
 
                 is_flat_light_box = bool(
                     np.all(bg > 180)
                     and np.any(ink == 0)
                     and float(np.std(patch[ink == 0])) < 24.0
                 )
-                if (reg.bg_is_clean and bool(np.all(bg > 230))) or is_flat_light_box:
+                if cv2 is None or (reg.bg_is_clean and bool(np.all(bg > 230))) or is_flat_light_box:
                     arr[ey0:ey1, ex0:ex1][dilated > 0] = reg.bg_rgb
                 else:
                     inpaint_mask[ey0:ey1, ex0:ex1] = np.maximum(
                         inpaint_mask[ey0:ey1, ex0:ex1], dilated
                     )
 
-        if np.any(inpaint_mask > 0):
+        if cv2 is not None and np.any(inpaint_mask > 0):
             bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
             inpainted = cv2.inpaint(
                 bgr, inpaint_mask, inpaintRadius=inpaint_radius, flags=cv2.INPAINT_TELEA
