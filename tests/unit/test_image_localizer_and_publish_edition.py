@@ -300,3 +300,41 @@ def test_publish_front_matter_and_publish_overlay_pdf(tmp_path: Path) -> None:
     )
     assert diff_res.passed is True
     assert len(diff_res.pages_rendered) == 2
+
+
+@pytest.mark.unit
+def test_version_sync_and_generic_front_matter_without_author(tmp_path: Path) -> None:
+    """Ensure pyproject.toml and __version__ stay in sync and front matter has no book-specific fallback."""
+    import tomllib
+
+    from bookforge import __version__
+
+    pyproject_path = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    pyproject_data = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    assert pyproject_data["project"]["version"] == __version__
+
+    src_pdf = tmp_path / "empty_author.pdf"
+    doc = pymupdf.open()
+    doc.new_page(width=595.2, height=841.8).insert_text((72, 100), "Hello", fontsize=12)
+    doc.save(str(src_pdf))
+    doc.close()
+
+    book_ir = BookIR(
+        book_slug="generic_test",
+        title="Generic Book",
+        title_zh="通用测试书籍",
+        author="",
+        source_lang="en",
+        target_lang="zh-CN",
+        source_format=BookFormat.PDF,
+        source_path=str(src_pdf),
+        chapters=[],
+    )
+    front_pdf = tmp_path / "generic_front.pdf"
+    compile_publish_front_matter(book_ir, None, front_pdf, total_body_pages=1)
+    with pymupdf.open(str(front_pdf)) as fdoc:
+        assert len(fdoc) == 1
+        cover_text = fdoc[0].get_text("text")
+        assert "原著：" not in cover_text
+        assert "Junko Miyakawa" not in cover_text
+

@@ -37,7 +37,7 @@ def compile_publish_front_matter(
         main_title, sub_title = title_zh, ""
 
     orig_title = book_ir.title.strip()
-    author = book_ir.author.strip() or "宫川淳子（Junko Miyakawa）"
+    author = book_ir.author.strip()
     chapters = [c for c in sorted(book_ir.chapters, key=lambda x: x.order) if c.title_zh.strip()]
 
     body_pages = total_body_pages or max(
@@ -111,8 +111,14 @@ def compile_publish_front_matter(
         "  #v(24pt)",
         '  #line(length: 42%, stroke: 2pt + rgb("#d97706"))',
         "  #v(22pt)",
-        f'  #text(size: 11.5pt, weight: "bold", fill: rgb("#1e293b"))[原著：{_escape_typst_prose(author)}]',
-        "  #v(6pt)",
+        *(
+            [
+                f'  #text(size: 11.5pt, weight: "bold", fill: rgb("#1e293b"))[原著：{_escape_typst_prose(author)}]',
+                "  #v(6pt)",
+            ]
+            if author
+            else []
+        ),
         f'  #text(size: 10pt, fill: rgb("#475569"))[{_escape_typst_prose(stats_line)}]',
         "  #v(34pt)",
         '  #text(size: 9.5pt, weight: "bold", fill: rgb("#1f4068"))[全书核心板块一览]',

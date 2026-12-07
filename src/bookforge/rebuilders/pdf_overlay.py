@@ -14,6 +14,7 @@ from typing import Any
 import pymupdf
 from pypdf import PdfReader
 
+from bookforge import __version__
 from bookforge.parsers.anchors import AnchorProtector
 from bookforge.schemas import Block, BlockKind, BookIR, Glossary, LayoutOverflowWarning
 from bookforge.visual.font_registry import FontRegistry
@@ -1252,7 +1253,7 @@ class PdfOverlayBuilder:
                     "title": book_ir.title_zh.strip() or book_ir.title,
                     "author": book_ir.author or "BookForge",
                     "subject": f"Chinese Translated Edition of {book_ir.title}",
-                    "creator": "BookForge v1.2 (Pixel-Faithful HarfBuzz Overlay)",
+                    "creator": f"BookForge v{__version__} (Pixel-Faithful HarfBuzz Overlay)",
                 }
             )
 
