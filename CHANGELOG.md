@@ -12,6 +12,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - 页级混合扫描 OCR 回退与多尺度/竖排增强 OCR
 - 多 Agent 并发翻译租约锁与 `pdf_overlay.py` 子包拆分
 
+## [1.5.1] - 2026-12-08
+
+### Fixed
+- **跨平台测试运行器兼容**：在 `pyproject.toml` 的 `[tool.pytest.ini_options]` 中显式配置 `pythonpath = ["."]`，修复直接调用 `uv run pytest` 控制台入口时无法导入 `tests` 包的问题。
+- **轻量安装优雅降级**：`ImageLocalizer.apply_translations()` 在未安装可选 `[ocr]` 依赖（无 `cv2`）时自动回退至纯 NumPy/Pillow 擦除渲染路径，保证默认轻量核心安装可完整通过全部测试。
+
 ## [1.5.0] - 2026-12-08
 
 ### Added
@@ -56,6 +62,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - 初始开源版本：Unified Book IR、SQLite WAL 状态机与倒排索引、双向视图同步、EPUB 原地无损解析/回填、原生 PDF 空间解析（表格屏蔽/多行脚注/XObject 去重）、MinerU/Docling 适配器、6 项确定性 QA 门禁、Typst 重排、PyMuPDF HarfBuzz 坐标覆盖与三级溢出降级、双语 HTML、Matplotlib 中文矢量图表重绘、视觉 Diff、`bookforge` CLI 与 `bookforge-mcp` 服务端。
 
-[Unreleased]: https://github.com/omoe-Tomoe/BookForge/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/omoe-Tomoe/BookForge/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/omoe-Tomoe/BookForge/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/omoe-Tomoe/BookForge/compare/2714f53...v1.5.0
 [1.0.0]: https://github.com/omoe-Tomoe/BookForge/commit/2714f53

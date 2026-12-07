@@ -3,7 +3,7 @@
 > **面向长篇 EPUB 与原生 PDF 的开源书籍翻译工程框架**  
 > 将文档解包、锚点锁定、术语一致性校验、断点续传、图内文字像素级本地化、出版级排版编译与视觉比对封装为确定性工具链（CLI + MCP Server + Unified Book IR）。
 
-[![Version](https://img.shields.io/badge/Version-1.5.0-1f4068.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.5.1-1f4068.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![MCP](https://img.shields.io/badge/MCP-20%20Tools-0f766e.svg)](src/bookforge/mcp_server.py)
