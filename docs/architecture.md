@@ -1,6 +1,6 @@
-# BookForge 系统架构与数据模型
+# BookForge 系统架构与数据模型（v1.4.0）
 
-BookForge 采用**五层松耦合插件化架构**，所有模块之间通过强类型 Pydantic v2 数据模型（`BookIR`）与 SQLite WAL 原子状态机通信，确保内容翻译与版面编译彻底解耦。
+BookForge 采用**五层松耦合插件化架构**，所有模块之间通过强类型 Pydantic v2 数据模型（`BookIR`、`ImageLocalizationManifest`）与 SQLite WAL 原子状态机通信，确保内容翻译、图内本地化与版面编译彻底解耦。
 
 ---
 
@@ -15,13 +15,13 @@ flowchart TB
     end
 
     subgraph L2["L2 · 状态与知识层"]
-        DB["StateManager (SQLite WAL)"]
+        DB["StateManager (SQLite WAL · 9张核心表)"]
         IDX["term_block_index (术语倒排索引)"]
         SYNC["BibleStore (JSON / MD 双向同步)"]
     end
 
     subgraph L3["L3 · 文档解析层"]
-        TRIAGE["TriageEngine (格式/栏数/公式/表格探测)"]
+        TRIAGE["TriageEngine (格式/语种/栏数/公式/表格探测)"]
         EPUBP["EpubParser (ebooklib + lxml XPath)"]
         PDFP["PdfSpatialParser (PyMuPDF + pdfplumber)"]
         PLUG["扩展插件 (MinerU / Docling · BasePdfParser)"]
@@ -36,9 +36,10 @@ flowchart TB
 
     subgraph L5["L5 · 重建与视觉层"]
         EPUBR["EpubRebuilder (原地 DOM 回填 + 往返校验)"]
-        TYPST["TypstReflowBuilder (Typst 中文重排 + IR->EPUB)"]
-        OVL["PdfOverlayBuilder (HarfBuzz 坐标回填 + 三级降级)"]
-        BILI["BilingualHtmlBuilder (独立双语对照 HTML)"]
+        TYPST["TypstReflowBuilder (Typst 中文重排 + IR->EPUB + FrontMatter)"]
+        OVL["PdfOverlayBuilder (宋体/黑体像素还原 + 矢量目录 + 书签 + 留白注释)"]
+        BILI["BilingualHtmlBuilder (独立双语对照 HTML + 原图/汉化图并排)"]
+        IMGLOC["ImageLocalizer (RapidOCR + 4模式擦除 + CJK 像素渲染)"]
         VIS["VisualDiffRenderer + ChartLocalizer + FontRegistry"]
     end
 
@@ -46,28 +47,33 @@ flowchart TB
     L3 --> ANC --> L2
     L2 --> L4
     L4 -->|"QA PASS"| L5
+    IMGLOC -->|"localized_assets"| OVL
+    IMGLOC -->|"localized_assets"| BILI
     L5 -->|"视觉对比图"| L1
 ```
 
-CLI 与 MCP Server 共同调用 [service.py](../src/bookforge/service.py) 中的 `BookForgeService`，避免业务逻辑重复并确保行为完全一致。
+CLI 与 MCP Server 共同调用 [service.py](../src/bookforge/service.py) 中的 `BookForgeService`，避免业务逻辑重复并确保行为一致。
 
 ---
 
-## 2. 统一中间表示（Unified Book IR）
+## 2. 统一中间表示（Unified Book IR）与图像清单契约
 
-核心数据契约位于 `src/bookforge/schemas/`：
+核心数据契约位于 `src/bookforge/schemas/` 与 `src/bookforge/visual/image_localizer.py`：
 
-- **`book_ir.py`**：
+- **`schemas/book_ir.py`**：
   - `Block`：最小语义单元，包含 `block_id`、`chapter_id`、`page`、`order`、`kind`（`title`、`heading`、`paragraph`、`quote`、`caption`、`footnote`、`list_item`、`table_cell`、`code_block`、`formula_block`、`image_placeholder`）、`bbox`、`source_text`、`protected_text`、`anchors`、`dom_locator`、`source_hash`、`style_meta` 与 `translation`（`TranslationState`）。
-  - `ImageAsset`：按内容 `sha256` 去重后的图片资产，记录原始路径、解包路径、本地化重绘路径、引用页码列表 `pages`、`bbox` 及关联图注 `caption_block_id`。
+  - `ImageAsset`：按内容 `sha256` 去重后的图片资产，记录原始路径、解包路径、本地化重绘路径（`localized_path`，可指向 `ChartLocalizer` 矢量图或 `ImageLocalizer` 像素汉化图）、引用页码列表 `pages`、`bbox` 及关联图注 `caption_block_id`。
   - `ChapterIR` / `BookIR`：完整章节与全书结构。
-- **`bible.py`**：
-  - `GlossaryTerm`：两级术语定义（`strict` 硬术语 vs 软术语、`aliases` 允许变体、`forbidden` 禁用译法、`keep_en` 保留英文、`scope` 全局或章级作用域）。
+- **`schemas/bible.py`**：
+  - `GlossaryTerm`：两级术语定义（`strict` 硬术语 vs 软术语、`aliases` 允许变体、`forbidden` 禁用译法、`keep_en` 保留原词、`scope` 全局或章级作用域）。
   - `Entity`、`ChapterSummary`、`TranslationBible`。
-- **`manifest.py`**：
+- **`schemas/manifest.py`**：
   - `TriageMetrics`、`ChapterProgress`、`BookManifest`、`BookPhase`（`initialized` → `triaged` → `ingested` → `bible_ready` → `translating` → `qa_passed` → `rebuilt` → `visual_verified`）。
-- **`qa.py`**：
+- **`schemas/qa.py`**：
   - `QAReport`、`QAIssue`、`HumanReviewItem`、`ImpactReport`、`LayoutOverflowWarning`、`ChunkPackage`、`VisualDiffResult`、`ChartSpec`。
+- **`visual/image_localizer.py`（v1.2–v1.4 新增）**：
+  - `ImageTextRegion`：单个图内文本区域的像素框 `bbox`、`line_bboxes`、`orientation`（`horizontal`/`vertical`）、`fg_rgb`/`bg_rgb`、`align`（`left`/`center`）、`erase_mode`（`default`/`solid_bg`/`inpaint_full_box`/`pill_bg`）、`extra_erase_boxes` 与 `keep_original`。
+  - `ImageLocalizationManifest`：单张配图的完整图内文字提取与汉化清单。
 
 ---
 
@@ -93,17 +99,19 @@ CLI 与 MCP Server 共同调用 [service.py](../src/bookforge/service.py) 中的
 3. **防共享 XObject 图片重复提取**：通过 `page.get_image_info(xrefs=True)` 核验图片在当前页实际可见渲染（过滤 `< 32pt` 装饰微图标），再计算原始字节 SHA-256 哈希去重，相同 XObject 仅落盘一份文件并在 `ImageAsset.pages` 记录全部引用页码。
 4. **字色与排版样式保留**：提取文本 span 颜色（`style_meta.text_color`）、字号、粗斜体与等宽特征，供后续重排与坐标覆盖还原。
 
-### 4.3 PDF 双轨确定性重建
-- **重排轨道（`TypstReflowBuilder`）**：将 `BookIR` 编译为内置中文出版主题（`templates/typst/book_theme.typ`）的 `.typ` 源码并调用 `typst.compile()` 毫秒级产出 PDF；自动重建 `#table`、代码块、脚注、插图与目录，同时支持经由 `build_epub_from_ir()` 一键导出中文 EPUB，或通过 `WeasyPrintReflowBuilder` 作为备选重排引擎。
-- **版面锁定轨道（`PdfOverlayBuilder`）**：
-  - 使用 `add_redact_annot` + `apply_redactions(images=PDF_REDACT_IMAGE_NONE, graphics=PDF_REDACT_LINE_ART_NONE)` 仅擦除源文本，完整保留矢量线框与插图，并按块还原原文字色（`style_meta.text_color`）。
-  - 使用 `pymupdf.Story.place()` 在亚毫秒内完成 HarfBuzz CJK 排版测算，执行三级溢出自适应降级：
-    1. **Tier 1**：依次压缩行距 `1.35 → 1.25 → 1.15`；
-    2. **Tier 2**：以 `0.5pt` 步长缩小字号，下限 `7.5pt`；
-    3. **Tier 3**：仍溢出时记录 `04_qa/layout_overflow_warnings.json` 并在 `VisualDiffRenderer` 生成的对比图上用红框标出。
-  - 写入完成后执行 `doc.subset_fonts()` 进行 CJK 字体子集化，并使用 `pypdf` 递归校验页数与嵌入字体。
+### 4.3 PDF 双轨确定性重建（v1.2–v1.4 像素级升级）
 
-### 4.4 字库治理与视觉闭环
-- `FontRegistry` 在 Matplotlib 与 PyMuPDF 覆盖层优先选用静态单字重 CJK 字库（如 `NotoSansCJKsc-Regular.otf`、`simhei.ttf`、`Deng.ttf`、`msyh.ttc`），避免可变字体（`*-VF.ttf`）在部分引擎中回退为细字重。
-- `ChartLocalizer` 通过 `font_manager.addfont()` 显式注册中文字体与 `DejaVu Sans` 回退链，并捕获渲染警告确认零缺字。
-- `VisualDiffRenderer` 将原书与译本渲染为高分辨率并排 PNG，检查 `\ufffd`/`\u25a1` 替换字符与嵌入字体，形成客观可复查的视觉验收闭环。
+- **重排轨道（`TypstReflowBuilder`）**：将 `BookIR` 编译为内置中文出版主题（`templates/typst/book_theme.typ`）的 `.typ` 源码并调用 `typst.compile()` 毫秒级产出 PDF；自动重建 `#table`、代码块、脚注、插图与目录，同时支持经由 `build_epub_from_ir()` 一键导出中文 EPUB，或通过 `WeasyPrintReflowBuilder` 作为备选重排引擎。
+- **版面锁定与出版还原轨道（`PdfOverlayBuilder`，支持 `overlay_pdf` 与 `publish_pdf`）**：
+  1. **原书字体气质自动匹配（v1.3）**：`_detect_source_is_serif()` 采样前 12 页正文源字体名称（如 `KozMinPr6N-Regular` / `Mincho` / `Song`），自动通过 `FontRegistry.cjk_overlay_serif_pair()` 匹配宋体配对（`STSong` + `STZhongsong` 或 `NotoSerifCJK`），黑体原书则匹配无衬线配对。
+  2. **像素级单页忠实还原（v1.3）**：`publish_pdf` 默认 100% 保留原书单页结构（`add_front_matter=False`，如需 2 页封面+术语卡可显式开启 `front_matter.py`）、不绘制多余页眉/页脚横线、默认保留原书页脚版权声明原文（`localize_footer=False`）。
+  3. **原生行距、紧凑流与精细元素对齐（v1.3）**：实测原页中位行距（`1.52–1.85`）作为舒展正文行高；扣除 CSS 尾部半行距实现紧致连续段流；过滤 `0.24pt` 细下划线仅将真实图片与 `height >= 20pt` 方框作为碰撞屏障；支持 `●`/`★`/`※` 悬挂缩进、多色块混合高亮还原、矢量虚线目录（`Font.text_length` 精确测宽 + `LINK_GOTO` 内部跳转）以及双层可点击 PDF 书签大纲。
+  4. **无损擦除与三级溢出降级**：使用 `add_redact_annot` + `apply_redactions(images=PDF_REDACT_IMAGE_NONE, graphics=PDF_REDACT_LINE_ART_NONE)` 保护矢量线框与插图；借助 `pymupdf.Story.place()` 执行三级自适应降级（压缩行距 → 缩小字号下限 `7.2pt` → 写入 `04_qa/layout_overflow_warnings.json` 并于视觉 Diff 标红）。
+  5. **原位图片替换与留白补充注释（v1.2 & v1.4）**：按 `ImageAsset.localized_path` 原位调用 `page.replace_image()` 替换全部汉化图；对极度复杂需保留原画的区域，支持通过 Step 4.5 `marginal_notes` 在页面留白处渲染细字号对照注释。
+  6. **字符归一与字体子集化**：通过 `CJK_OVERLAY_CHAR_NORM` 归一 `・`/`⇔`/`↕`/`Ⓐ..Ⓩ` 等易缺字码位，写入后执行 `doc.subset_fonts()` 并经 `pypdf` 校验页数与嵌入字体。
+
+### 4.4 图内文字像素级本地化与视觉闭环（v1.2–v1.4）
+- **`ImageLocalizer`**：基于 `RapidOCR`（`[ocr]` 可选扩展）+ 本地色值采样 + 水平分隔线感知行聚类提取区域；渲染时执行双通道管线（Pass 1 支持 `default` / `solid_bg` / `inpaint_full_box` / `pill_bg` 四种擦除模式及 `extra_erase_boxes`；Pass 2 支持横/竖排、居中对齐、交错 `x0` 避让与废弃兄弟框挤压过滤）。详见 [图内文字本地化指南](image_localization_guide.md)。
+- **`FontRegistry`**：优先选用静态单字重 CJK 字库避免可变字体退化，同时提供无衬线与宋体两套 Regular/Bold 出版配对。
+- **`BilingualHtmlBuilder`**：除逐块双语对照外，自动在对应章节内嵌**原图 vs 汉化图并排对比卡片**，便于译者与读者联动核对图内信息。
+- **`VisualDiffRenderer`**：支持 `--page-offset`（用于开启 `front_matter` 时的页码对齐），逐页渲染高分辨率并排 PNG 并核验 `\ufffd`/`\u25a1` 零缺字告警。

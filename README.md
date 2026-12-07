@@ -1,8 +1,9 @@
 # BookForge
 
-> **面向长篇 EPUB 与原生 PDF 的开源书籍翻译工程框架**  
-> 将文档解包、锚点锁定、术语一致性校验、断点续传、出版级排版编译与视觉比对封装为确定性工具链（CLI + MCP Server + Unified Book IR）。
+> **面向长篇 EPUB 与原生 PDF 的开源书籍翻译工程框架（v1.4.0）**  
+> 将文档解包、锚点锁定、术语一致性校验、断点续传、图内文字像素级本地化、出版级排版编译与视觉比对封装为确定性工具链（CLI + MCP Server + Unified Book IR）。
 
+[![Version](https://img.shields.io/badge/Version-1.4.0-1f4068.svg)](CHANGELOG.md)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20Server-0f766e.svg)](src/bookforge/mcp_server.py)
@@ -11,20 +12,21 @@
 
 ## 为什么选择 BookForge
 
-翻译整本技术书或学术论文时，真正的工程难点往往不在单句翻译本身，而在于**版面破坏、公式与脚注丢失、跨章节术语漂移、长文档中断难续传、表格文本混入正文，以及 PDF 字体缺字（豆腐块）或文本溢出**。
+翻译整本技术书、图解手册或学术论文时，真正的工程难点往往不在单句翻译本身，而在于**版面破坏、公式与脚注丢失、跨章节术语漂移、长文档中断难续传、表格文本混入正文、配图内大量外文标注难以干净替换，以及 PDF 字体气质失真、缺字豆腐块或文本溢出**。
 
-BookForge 通过**内容与版面彻底解耦**解决这些问题：
+BookForge 通过**内容、图像标注与版面编译彻底解耦**解决这些问题（已在 47 页、403 语义块、116 幅高密度日文图解真实出版物上完成全流程实战交付验证，详见 [实战复盘报告](docs/retrospective_v1_to_v1.4.md)）：
 
-- **统一中间表示（Unified Book IR）**：基于 Pydantic v2 将书籍解包为结构化语义块（标题、正文、引用、列表、表格单元格、图注、脚注、代码块、公式块），译者或外部翻译程序只读写纯数据块，无需直接修改原始 EPUB/PDF 或排版源码。
+- **统一中间表示（Unified Book IR）**：基于 Pydantic v2 将书籍解包为结构化语义块（标题、正文、引用、列表、表格单元格、图注、脚注、代码块、公式块），译者或外部智能体只读写纯数据块，无需直接修改原始 EPUB/PDF 或排版源码。
 - **SQLite WAL 原子状态机与 Git 友好视图**：运行时真相源存储在 `.bookforge/state.db`（支持断点续传、术语倒排索引与原子提交），同时支持与 `glossary.json`、`style_guide.md`、`human_review_queue.md` 等人工可编辑文件双向同步（`bookforge sync`）。
 - **EPUB 原地无损重建**：基于 `ebooklib` 与 `lxml` XPath 原地回填译文，保留原书 CSS、行内样式标签（`<em>`、`<strong>`、`<code>`、`<a>`、`<sup>`）、封面、目录与图片资源，自动补充中文字体回退样式并进行往返合法性校验。
 - **多源语种支持（`en → zh-CN` / `ja → zh-CN`）**：自动识别英文与日文源文档，支持日文假名残留检测（豁免括号内原词注释）、全角数字归一、日文图注/段落首行全角缩进识别，以及 PDF 书签目录（TOC）自动分章。
-- **原生 PDF 空间感知解析与双轨重建**：
-  - **空间解析**：`pdfplumber` 表格 `bbox` 屏蔽（防表格渗入正文）、自适应行距多行脚注与多行图注聚类（防截断）、页眉页脚剔除、正文原色提取与共享 XObject 图片 SHA-256 去重；支持通过 `BasePdfParser` 插件扩展至 `MinerU` 或 `Docling`。
+- **原生 PDF 空间感知解析与双轨像素级重建**：
+  - **空间解析**：`pdfplumber` 表格 `bbox` 屏蔽（防表格渗入正文）、自适应行距多行脚注与多行图注聚类、页眉页脚剔除、正文原色提取与共享 XObject 图片 SHA-256 去重；支持通过 `BasePdfParser` 插件扩展至 `MinerU` 或 `Docling`。
   - **重排轨道（`reflow_typeset`）**：基于 **Typst** 毫秒级编译现代中文出版版式，一键同步导出中文 PDF、EPUB 与双语对照 HTML（可选 WeasyPrint 备选）。
-  - **版面锁定轨道（`layout_preserving`）**：面向双栏学术论文与高密度插图手册，采用 PyMuPDF HarfBuzz CJK 换行、原文字色还原、`Story.place()` 三级溢出自适应降级（压缩行距 `1.35 → 1.15` → 缩小字号至 `7.5pt` → 溢出日志与视觉标红）与字体子集化。
-- **6 项确定性质量门禁**：在编译前自动阻断缺漏块、锚点损坏、两级术语表违规（`strict` 漏译或命中 `forbidden` 禁用词）、数值/百分比/货币偏移（兼容全角数字与常见中文数词）、大段未译源语言（英文/日文假名）残留以及中文正文混入半角标点等问题。
-- **视觉对比与矢量图表本地化**：自动将原书与中文译本逐页渲染为并排对比 PNG 并检测缺字告警；内置基于 Matplotlib 的中文矢量图表重绘工具，显式注册静态中文字体与 `DejaVu Sans` 回退链，杜绝图表豆腐块。
+  - **版面锁定与出版还原轨道（`layout_preserving` · `overlay_pdf` / `publish_pdf`）**：自动探测原书衬线/无衬线风格（明朝/宋体原书自动配对 `STSong`+`STZhongsong` / `NotoSerifCJK`）、1:1 保留原书单页结构与原文版权页脚、实测原生舒展行距 + 紧凑连续段流、悬挂缩进、多色短语还原、矢量虚线可点击目录、双层 PDF 书签、三级溢出自适应降级、原位替换汉化配图与可选页面留白注释（`marginal_notes`）。
+- **图内文字像素级本地化（`ImageLocalizer` · v1.2–v1.4）**：基于可选 `[ocr]` 扩展（RapidOCR + OpenCV + Pillow），提供 `default` / `solid_bg` / `inpaint_full_box` / `pill_bg` 四种擦除模式、居中对齐、竖排文字、交错 `x0` 避让箭头与彩色标记保护，并在双语 HTML 中自动呈现原图 vs 汉化图并排对比。
+- **6 项确定性质量门禁**：在编译前自动阻断缺漏块、锚点损坏、两级术语表违规（`strict` 漏译或命中 `forbidden` 禁用词）、数值/百分比/货币偏移、大段未译源语言（英文/日文假名）残留以及中文正文混入半角标点等问题。
+- **视觉对比与矢量图表本地化**：自动将原书与中文译本逐页渲染为并排对比 PNG（支持 `--page-offset`）并检测零缺字告警；内置基于 Matplotlib 的中文矢量图表重绘工具，显式注册静态中文字体与 `DejaVu Sans` 回退链。
 - **增量术语修订**：修改单条术语后，通过倒排索引精准定位受影响语义块并仅标记局部待重译，无需全书返工。
 
 ---
@@ -38,7 +40,7 @@ flowchart LR
     L2["L2 · 状态与知识层<br/>SQLite WAL · 倒排索引 · 双向同步"]
     L3["L3 · 文档解析层<br/>Triage · EPUB lxml · PDF Spatial · 插件"]
     L4["L4 · 质量门禁层<br/>6 项硬校验 · MQM 熔断 · 影响面追踪"]
-    L5["L5 · 重建与视觉层<br/>EPUB · Typst PDF · Overlay PDF · 双语 HTML · 视觉 Diff"]
+    L5["L5 · 重建与视觉层<br/>EPUB · Typst · Publish Overlay · ImageLocalizer · 双语 HTML · 视觉 Diff"]
 
     User <--> L1
     L1 <--> L2
@@ -69,9 +71,10 @@ uv sync --extra dev
 uv tool install .
 ```
 
-如需启用可选重型插件或备选引擎：
+如需启用可选重型插件、图内 OCR 汉化或备选引擎：
 
 ```bash
+uv pip install ".[ocr]"         # 图内文字像素级本地化（RapidOCR + OpenCV）
 uv pip install ".[academic]"    # Docling 学术 PDF 解析插件
 uv pip install ".[weasyprint]"  # WeasyPrint HTML-to-PDF 备选引擎
 uv pip install ".[babeldoc]"    # BabelDOC 扩展探测
@@ -111,8 +114,8 @@ bookforge chunk commit demo_book --payload ./translations.json -w ./my-books
 # 6) 执行 6 项确定性质量门禁校验
 bookforge qa run demo_book -w ./my-books
 
-# 7) 编译目标成品（单栏 PDF 推荐 pdf/epub/bilingual_html；双栏学术 PDF 推荐 overlay_pdf）
-bookforge rebuild demo_book -f pdf -f epub -f bilingual_html -w ./my-books
+# 7) 编译目标成品（单栏推荐 pdf/epub/bilingual_html；高密度图解/双栏推荐 publish_pdf/overlay_pdf）
+bookforge rebuild demo_book -f publish_pdf -f bilingual_html -w ./my-books
 
 # 8) 生成逐页并排视觉对比 PNG 并检查字库完整性
 bookforge visual diff demo_book -w ./my-books
@@ -154,7 +157,7 @@ BookForge 内置标准 stdio 传输的 MCP Server（`bookforge-mcp`），可直�
 | CLI 命令（`bookforge`） | MCP 工具（`bookforge-mcp`） | 功能说明 |
 | :--- | :--- | :--- |
 | `init` | `bookforge_init` | 初始化工作区、默认配置与可选 MCP 客户端连接配置 |
-| `triage` | `bookforge_triage` | 探测格式、页数、栏数、公式/表格/图片密度并生成 `manifest.json` |
+| `triage` | `bookforge_triage` | 探测格式、语种、页数、栏数、公式/表格/图片密度并生成 `manifest.json` |
 | `ingest` | `bookforge_ingest` | 解析 EPUB/PDF 为 `BookIR`、锁定锚点、SHA-256 图片去重并入库 |
 | `chunk next` | `bookforge_get_chunk` | 幂等获取下一批待译块，附带前文上下文与命中术语子集 |
 | `chunk commit` | `bookforge_commit_chunk` | 原子写入译文、MQM 评分、2 次重试熔断与倒排索引更新 |
@@ -162,8 +165,8 @@ BookForge 内置标准 stdio 传输的 MCP Server（`bookforge-mcp`），可直�
 | `sync` | `bookforge_sync` | 在人类可编辑 JSON/MD 文件与 SQLite WAL 之间双向同步 |
 | `qa run` | `bookforge_qa_gate` | 运行 6 项确定性硬校验，输出结构化缺陷列表与 `PASS`/`BLOCKED` 状态 |
 | `impact` | `bookforge_impact` | 基于倒排索引定位术语变更影响的 `block_id` 并标记局部待重译 |
-| `rebuild` | `bookforge_rebuild` | QA 通过后确定性编译 `epub` / `pdf` / `overlay_pdf` / `weasyprint_pdf` / `bilingual_html` |
-| `visual diff` | `bookforge_visual_diff` | 生成逐页并排对比 PNG，标红溢出框并核验零缺字告警 |
+| `rebuild` | `bookforge_rebuild` | QA 通过后确定性编译 `epub` / `pdf` / `overlay_pdf` / `publish_pdf` / `weasyprint_pdf` / `bilingual_html` |
+| `visual diff` | `bookforge_visual_diff` | 生成逐页并排对比 PNG（支持 `--page-offset`），标红溢出框并核验零缺字 |
 | `chart redraw` | `bookforge_chart_redraw` | 基于 Matplotlib 重绘中文矢量图表（PNG + SVG） |
 | `status` | `bookforge_status` | 查看书籍当前阶段、分章进度、QA 状态与人工复核队列规模 |
 
@@ -180,15 +183,16 @@ docker run --rm -v "$PWD:/workspace" bookforge:latest triage demo_book /workspac
 
 ---
 
-## 基准性能概览
+## 基准性能与真实书籍实测概览
 
-运行内置基准测试 `uv run python -m benchmarks.run_benchmark` 的实测基线（详见 [基准测试报告](docs/benchmark.md)）：
+运行内置基准测试 `uv run python -m benchmarks.run_benchmark` 的合成基线，以及真实复杂日文出版物全流程交付实测数据（详见 [基准测试与实测报告](docs/benchmark.md)）：
 
-| 测试样书 | 重建路线 | 语义块数 | Triage | Ingest | 6 项 QA | 成品重建 | 视觉 Diff | 缺字告警 |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 多章含图 EPUB（3 章） | `epub_inplace` | 19 | 61.5 ms | 45.0 ms | 30.3 ms | 79.0 ms | — | **0** |
-| 单栏技术 PDF（3 页含表/脚注/公式） | `reflow_typeset` | 21 | 101.7 ms | 86.2 ms | 29.4 ms | 447.2 ms | 312.2 ms | **0** |
-| 双栏学术 PDF（含图表重绘与回填） | `layout_preserving` | 12 | 87.1 ms | 64.5 ms | 37.2 ms | 810.0 ms | 183.8 ms | **0** |
+| 测试样书 | 重建路线 | 规模 | QA 状态 | 成品能力与关键指标 | 缺字告警 |
+| :--- | :--- | :--- | :---: | :--- | ---: |
+| 多章含图 EPUB（合成基准） | `epub_inplace` | 3 章 · 19 块 | PASS *(30.3 ms)* | EPUB 原地回填 + 双语 HTML *(79.0 ms)* | **0** |
+| 单栏技术 PDF（合成基准） | `reflow_typeset` | 3 页 · 21 块 | PASS *(29.4 ms)* | Typst PDF + EPUB + HTML *(447.2 ms)* | **0** |
+| 双栏学术 PDF（合成基准） | `layout_preserving` | 1 页 · 12 块 | PASS *(37.2 ms)* | 坐标回填 + 矢量重绘 *(810.0 ms)* | **0** |
+| **《撮ま！準備号》（真实出版物）** | `layout_preserving` | **47 页 · 403 块 · 116 汉化图** | **PASS (0 Error)** | 宋体像素级还原 · 82 目录跳转 · 85 双层书签 · 0 溢出 | **0** |
 
 ---
 
@@ -196,7 +200,8 @@ docker run --rm -v "$PWD:/workspace" bookforge:latest triage demo_book /workspac
 
 ```text
 BookForge/
-  pyproject.toml                 # 项目元数据、依赖与构建配置
+  pyproject.toml                 # 项目元数据、依赖与构建配置（v1.4.0）
+  CHANGELOG.md                   # Keep a Changelog 版本演进记录
   Dockerfile                     # 预装 Noto CJK / Poppler / Typst 的容器镜像
   LICENSE                        # Apache-2.0 开源协议
   src/bookforge/
@@ -208,26 +213,28 @@ BookForge/
     storage/                     # SQLite WAL 状态机、倒排索引与 JSON/MD 双向同步
     parsers/                     # Triage、锚点锁定、EPUB/PDF 解析与 MinerU/Docling 插件
     qa/                          # 6 项确定性硬校验、中文标点规范与术语影响面追踪
-    rebuilders/                  # EPUB 回填、Typst 重排、PDF 坐标回填与双语 HTML
-    visual/                      # 并排视觉 Diff 渲染、CJK 字库注册与矢量图表重绘
+    rebuilders/                  # EPUB 回填、Typst 重排、像素级 Overlay/Publish PDF、FrontMatter 与双语 HTML
+    visual/                      # ImageLocalizer、VisualDiffRenderer、FontRegistry 与 ChartLocalizer
     templates/                   # 默认工作区说明、译风指南与 Typst 出版主题
   tests/
     fixtures/                    # 内置 EPUB / 单栏 PDF / 双栏 PDF 合成测试样书生成器
     unit/                        # 核心模块单元测试
     e2e/                         # CLI 与 MCP 端到端流水线集成测试
   benchmarks/                    # 可复现端到端性能与质量基准测试
-  docs/                          # 完整项目文档
+  docs/                          # 完整工程文档、实战复盘、图内本地化指南与长期路线图
 ```
 
 ---
 
-## 项目文档
+## 项目文档中心
 
-- [完整使用指南（User Guide）](docs/user_guide.md)
-- [系统架构与数据模型（Architecture）](docs/architecture.md)
-- [CLI 与 MCP 接口手册（CLI & MCP Reference）](docs/cli_and_mcp.md)
-- [插件与主题开发指南（Plugin Development）](docs/plugin_development.md)
-- [基准测试与实测报告（Benchmark Report）](docs/benchmark.md)
+完整导航见 [文档中心总索引（docs/README.md）](docs/README.md)：
+
+- **使用与接口**：[完整使用指南](docs/user_guide.md) · [CLI 与 MCP 接口手册](docs/cli_and_mcp.md) · [图内文字像素级本地化指南](docs/image_localization_guide.md)
+- **架构与开发**：[系统架构与数据模型](docs/architecture.md) · [核心开发指导手册](docs/development_guide.md) · [插件与二次开发指南](docs/plugin_development.md)
+- **复盘、规划与治理**：[v1.0–v1.4 实战复盘与改进建议报告](docs/retrospective_v1_to_v1.4.md) · [长期工程开发路线图（v1.4→v2.0）](docs/roadmap.md) · [版本管理与长期协作规范](docs/versioning_and_governance.md) · [基准测试与实测报告](docs/benchmark.md) · [CHANGELOG](CHANGELOG.md)
+
+---
 
 ## 开发与测试
 

@@ -1,8 +1,10 @@
-# BookForge 基准测试与性能报告
+# BookForge 基准测试与真实出版实测报告（v1.4.0）
 
-BookForge 内置可复现的端到端基准测试脚本 [benchmarks/run_benchmark.py](../benchmarks/run_benchmark.py)，覆盖三条核心处理链路（EPUB 原地回填、单栏技术 PDF Typst 重排、双栏学术论文 PDF 坐标回填 + 图表矢量重绘 + 增量术语影响面）。
+BookForge 同时维护两层基准验证体系：
+1. **可复现合成样书基准**（[benchmarks/run_benchmark.py](../benchmarks/run_benchmark.py)）：用于 CI 与日常开发回归测试，以毫秒级精度度量核心解析、QA、重排、覆盖与增量影响面性能；
+2. **真实书籍端到端实测基线**：记录 BookForge 在真实复杂日文出版物上的全链路交付质量、图文精修统计与体积指标，用于牵引后续工程优化。
 
-本地运行方式：
+本地运行合成基准测试：
 
 ```bash
 uv run python -m benchmarks.run_benchmark
@@ -10,7 +12,7 @@ uv run python -m benchmarks.run_benchmark
 
 ---
 
-## 实测基线数据
+## 1. 合成样书毫秒级基线（`benchmarks/run_benchmark.py`）
 
 测试环境：Windows 11 x64 · Python 3.12.10 · PyMuPDF 2.2 · Typst 0.15.2 · SQLite WAL · 静态中文字体 + DejaVu Sans。
 
@@ -22,9 +24,33 @@ uv run python -m benchmarks.run_benchmark
 
 ---
 
-## 关键工程性能特性
+## 2. 真实复杂出版物全流程实测基线（v1.4.0）
 
-1. **零模型开销的毫秒级质量门禁**：全部 6 项确定性硬校验单书耗时约 **30–37 ms**，在编译前 100% 拦截锚点丢失、禁用词、数值漂移、英文残留与半角标点缺陷。
+实测样书：《撮ま！準備号》（日文动画摄影与合成实务手册，47 页高密度图文混排，原书主字体 `KozMinPr6N-Regular` 明朝体）。
+
+| 指标维度 | 实测结果（v1.4.0） | 备注与优化追踪 |
+| :--- | :--- | :--- |
+| **文档规模** | 47 页 · 9 章 · 403 语义块（305 正文 / 85 标题 / 13 脚注） | 全部 403 块 `approved`，0 条人工复核积压 |
+| **字体风格自动匹配** | `source_font_style: serif` → `STSong` + `STZhongsong` | 精准复刻原书明朝/宋体气质，缺字告警 `[]`（0 豆腐块） |
+| **版面结构与交互** | 47 页 1:1 单页结构 · 82 处可点击矢量虚线目录 · 85 条双层书签 | 0 页强制插入封面、0 处 Tier-3 溢出告警 |
+| **图内文字像素级本地化** | 125 张唯一图 → **116 张完成图内汉化**（1,243 OCR 区 / 645 活跃区） | 4 种擦除模式分布：`solid_bg` 332 / `default` 260 / `inpaint_full_box` 43 / `pill_bg` 10 |
+| **自动化预检与精修闭环** | 自动扫描命中 88 张 → 6 组多模态逐图复审执行 **371 项手术修复** | 终版 RapidOCR 二次扫描残余假名 **0** |
+| **确定性 QA 闸门** | `PASS`（0 Error，2 Warning） | 累计运行 11 轮，准确拦截多轮修块/术语偏差 |
+| **视觉验收覆盖** | 47 / 47 页生成并排 Visual Diff（`150 DPI`），重点复杂页人工目检全通过 | `glyph_missing_warnings: []` |
+| **产物文件体积（优化焦点）** | 原书 `25.24 MB` → `overlay_zh.pdf` `41.77 MB` → `publish_zh.pdf` **`69.59 MB`** | **v1.5 P0 重点优化项（REQ-03）**：目标通过 `garbage=4` 流去重与图文编码分流将体积压至 `<= 32 MB`（`<= 1.25x`） |
+
+### 大部头预研样书规模对照（`anime_glossary`，v1.6 压测目标）
+
+| 样书 | 页数 | 章节数 | 语义块数 | 唯一图片数 | 扫描页占比 | 推荐路线 |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| 《撮ま！準備号》（已完成） | 47 | 9 | 403 | 125 | 0.0% | `layout_preserving` + `publish_pdf` |
+| 《アニメーション用語事典》（已入库） | 250 | 11 | 1,780 | 61 | 6.8% | `reflow_typeset` + 页级混合 OCR（v1.6） |
+
+---
+
+## 3. 关键工程性能特性
+
+1. **零模型开销的毫秒级质量门禁**：全部 6 项确定性硬校验合成样书耗时约 **30–37 ms**，403 块真实书籍低于 **0.5 s**，在编译前 100% 拦截锚点丢失、禁用词、数值漂移、英文/日文假名残留与半角标点缺陷。
 2. **高信噪比上下文装配**：`chunk next` 按当前块原文正则过滤两级术语表，避免将全书数百条无关术语注入单次上下文。
 3. **亚秒级局部增量更新**：修改术语后通过 SQLite `term_block_index` 倒排索引查询受影响块耗时仅 **~35 ms**，仅重译受影响块即可快速重新编译。
-4. **HarfBuzz CJK 排版与字体子集化**：`PdfOverlayBuilder` 借助 `pymupdf.Story.place()` 实现亚毫秒级溢出预检，并通过 `doc.subset_fonts()` 对嵌入中文字体做子集化压缩，使输出 PDF 体积小、加载快且视觉对比渲染耗时显著降低。
+4. **HarfBuzz CJK 排版与字体子集化**：`PdfOverlayBuilder` 借助 `pymupdf.Story.place()` 实现亚毫秒级溢出预检，并通过 `doc.subset_fonts()` 裁剪嵌入中文字体。

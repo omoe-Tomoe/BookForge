@@ -1,6 +1,6 @@
-# BookForge CLI 与 MCP 接口参考手册
+# BookForge CLI 与 MCP 接口参考手册（v1.4.0）
 
-BookForge 提供功能对等的命令行工具（`bookforge`）与 Model Context Protocol 服务端（`bookforge-mcp`）。两者共享相同的服务实现与数据契约。
+BookForge 提供面向人类与自动化的命令行工具（`bookforge`）以及标准 Model Context Protocol 服务端（`bookforge-mcp`）。两者共同调用 [service.py](../src/bookforge/service.py) 中的 `BookForgeService`。
 
 ---
 
@@ -13,7 +13,7 @@ BookForge 提供功能对等的命令行工具（`bookforge`）与 Model Context
 ### 1.1 全局选项
 
 ```bash
-bookforge --version    # 打印当前版本号
+bookforge --version    # 打印当前版本号（v1.4.0）
 bookforge --help       # 查看全部子命令帮助
 ```
 
@@ -122,14 +122,29 @@ bookforge impact my_book -t "Context Window" [-t "t_002"] [--dry-run] [-w PATH] 
 先校验 QA 门禁通过，再编译指定格式成品。如 QA 未通过返回码为 `2`（仅调试场景可传 `--force` 强制跳过）。
 
 ```bash
-bookforge rebuild my_book [-f epub|pdf|overlay_pdf|weasyprint_pdf|bilingual_html]... [--force] [-w PATH] [--json]
+bookforge rebuild my_book \
+  [-f epub|pdf|overlay_pdf|publish_pdf|weasyprint_pdf|bilingual_html]... \
+  [--force] [-w PATH] [--json]
 ```
 
+格式说明：
+- `epub`：EPUB 原书执行原地 DOM 回填；PDF 原书经由 `BookIR` 自动生成中文 EPUB。
+- `pdf`：Typst 现代中文重排出版 PDF。
+- `overlay_pdf`：标准坐标覆盖回填 PDF（保留原书版面与原文字色、替换汉化图、保留原页脚）。
+- **`publish_pdf`**（v1.2–v1.4 新增）：出版级像素还原 PDF（自动匹配原书宋体/黑体、原生舒展行距+紧凑段流、悬挂缩进、矢量虚线可点击目录、双层 PDF 书签大纲、默认 1:1 保留原书单页结构与版权声明）。
+- `weasyprint_pdf`：可选 WeasyPrint HTML-to-PDF 备选重排引擎。
+- `bilingual_html`：独立响应式双语对照 HTML（含术语面板与原图/汉化图并排展示）。
+
 #### `bookforge visual diff <book_slug>`
-渲染原书与译本逐页并排对比 PNG，并核验零缺字告警。
+渲染原书与译本逐页并排对比 PNG，并核验零缺字告警。若未显式传入 `--translated-pdf`，对 `layout_preserving` 路线按 `*_publish_zh.pdf → *_overlay_zh.pdf → *_zh.pdf` 优先级自动查找。
 
 ```bash
-bookforge visual diff my_book [-p PAGE]... [--translated-pdf PATH] [--dpi 150] [-w PATH] [--json]
+bookforge visual diff my_book \
+  [-p PAGE]... \
+  [--translated-pdf PATH] \
+  [--page-offset N] \
+  [--dpi 150] \
+  [-w PATH] [--json]
 ```
 
 #### `bookforge chart redraw <book_slug> <asset_id>`
@@ -165,7 +180,7 @@ bookforge-mcp --workspace ./my-books
 | `bookforge_bible_upsert` | 否 | `book_slug`, `terms[]?`, `entities[]?`, `style_guide_md?`, `chapter_summary?`, `title_zh?`, `approve_checkpoint?` | 术语/实体总数、审批状态与导出路径 |
 | `bookforge_qa_gate` | 否 | `book_slug`, `chapter_id?`, `workspace_dir?` | `QAReport`（`PASS`/`BLOCKED` 与按块缺陷明细） |
 | `bookforge_impact` | 否 | `book_slug`, `changed_terms[]`, `mark_stale?`, `workspace_dir?` | `ImpactReport`（精确受影响 `block_id` 与章节） |
-| `bookforge_rebuild` | 否 | `book_slug`, `formats[]?`, `force?`, `workspace_dir?` | 各目标格式输出路径与往返/页数/字体校验结果 |
+| `bookforge_rebuild` | 否 | `book_slug`, `formats[]?`（支持 `publish_pdf`）, `force?`, `workspace_dir?` | 各目标格式输出路径与往返/页数/字体校验结果 |
 | `bookforge_visual_diff` | 否 | `book_slug`, `pages[]?`, `translated_pdf?`, `dpi?`, `workspace_dir?` | `VisualDiffResult`（PNG 绝对路径、溢出计数与缺字告警） |
 | `bookforge_status` | 是 | `book_slug`, `workspace_dir?` | 阶段、分章进度、最新 QA 与复核队列大小 |
 | `bookforge_sync` | 否 | `book_slug`, `direction` (`import`\|`export`), `workspace_dir?` | 变更术语 ID、导入实体数与译风更新标记 |
@@ -177,3 +192,13 @@ bookforge-mcp --workspace ./my-books
 | :--- | :--- | :--- |
 | `bookforge://{book_slug}/manifest` | `application/json` | 实时书籍状态、章节进度与 QA 摘要 |
 | `bookforge://{book_slug}/review_queue` | `text/markdown` | 当前需人工复核的块清单 Markdown |
+
+---
+
+## 3. v1.4 已知接口差异与 v1.5 对齐预告
+
+> 下列增量能力已在底层引擎（`ImageLocalizer`、`PdfOverlayBuilder`、`StateManager`）落地，计划在 **v1.5.0** 完成 CLI 与 MCP 的 100% 接口补齐（详见 [roadmap.md](roadmap.md)）：
+> 1. **图内本地化一等命令**：`bookforge image extract / scan / patch / render` 及对应 MCP 工具（当前通过 Python API 调用 `bookforge.visual.image_localizer.ImageLocalizer`）。
+> 2. **语义块手术接口**：`bookforge block inspect / merge / split / patch` 及对应 MCP 工具。
+> 3. **MCP `bookforge_visual_diff` 补齐 `translated_page_offset` 参数**（当前 CLI `--page-offset` 已支持，MCP 端将在 v1.5 补齐）。
+> 4. **声明式排版配置**：`02_bible/layout_profile.json` 将统一接管 `publish_pdf` 的字体、封面、书签与 `marginal_notes` 参数。

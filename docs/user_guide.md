@@ -1,6 +1,6 @@
-# BookForge 完整使用指南
+# BookForge 完整使用指南（v1.4.0）
 
-本指南面向翻译团队、技术出版作者与软件开发者，详细介绍如何使用 BookForge 完成 EPUB 与原生 PDF 书籍的结构化翻译、质量校验、成品排版编译与持续维护。
+本指南面向翻译团队、技术出版作者与软件开发者，详细介绍如何使用 BookForge 完成 EPUB 与原生 PDF 书籍的结构化翻译、图内文字像素级本地化、质量校验、出版级排版编译与持续维护。
 
 ---
 
@@ -16,7 +16,7 @@ git clone https://github.com/omoe-Tomoe/BookForge.git
 cd BookForge
 uv sync --extra dev
 
-# 验证命令行入口
+# 验证命令行入口（v1.4.0）
 uv run bookforge --version
 uv run bookforge-mcp --help
 ```
@@ -29,10 +29,11 @@ uv tool install .
 
 ### 1.2 可选扩展依赖
 
-核心安装默认轻量，涵盖 EPUB 解析重建、PDF 空间解析、Typst 重排、PyMuPDF 坐标回填、双语 HTML、Matplotlib 矢量图表重绘与视觉 Diff。按需安装扩展：
+核心安装默认轻量，涵盖 EPUB 解析重建、PDF 空间解析、Typst 重排、PyMuPDF 像素级坐标回填、双语 HTML、Matplotlib 矢量图表重绘与视觉 Diff。按需安装扩展：
 
 | Extra 名称 | 安装命令 | 用途 |
 | :--- | :--- | :--- |
+| **`ocr`** | `uv pip install ".[ocr]"` | **v1.2+ 新增**：启用 `ImageLocalizer`（RapidOCR + OpenCV），支持对 PDF/EPUB 配图内的日文/英文标注进行像素级汉化 |
 | `academic` | `uv pip install ".[academic]"` | 启用 Docling 高密度公式/科研论文 PDF 解析插件 |
 | `weasyprint` | `uv pip install ".[weasyprint]"` | 启用 WeasyPrint HTML-to-PDF 备选重排引擎 |
 | `babeldoc` | `uv pip install ".[babeldoc]"` | 启用 BabelDOC 覆盖层探测支持 |
@@ -40,7 +41,11 @@ uv tool install .
 
 ### 1.3 字库说明
 
-BookForge 通过 `FontRegistry` 自动探测跨平台中文字体（Windows `C:\Windows\Fonts`、Linux `/usr/share/fonts`、macOS `/System/Library/Fonts` 与 `/Library/Fonts`），也可通过环境变量指定自定义字体目录：
+BookForge 通过 `FontRegistry` 自动探测跨平台中文字体（Windows `C:\Windows\Fonts`、Linux `/usr/share/fonts`、macOS `/System/Library/Fonts` 与 `/Library/Fonts`），并在 PDF 覆盖层中**自动匹配原书衬线/无衬线风格**：
+- 原书为明朝/宋体（如日文 `KozMinPr6N-Regular`）：优先选用 `STSong` + `STZhongsong` 或 `Noto Serif CJK SC`；
+- 原书为黑体/无衬线：优先选用 `Noto Sans CJK SC` 或 `Microsoft YaHei` Regular + Bold。
+
+也可通过环境变量指定自定义字体目录：
 
 ```bash
 export BOOKFORGE_FONT_DIR=/path/to/your/cjk-fonts
@@ -50,7 +55,7 @@ export BOOKFORGE_FONT_DIR=/path/to/your/cjk-fonts
 
 ## 2. 初始化工作区与目录结构
 
-创建独立工作区以管理多本书籍项目：
+创建独立工作区以管理多本书籍项目（**建议将书籍工作区放在开源代码仓库之外**，避免版权素材混入 Git）：
 
 ```bash
 bookforge init --workspace ./my-books
@@ -66,26 +71,32 @@ bookforge init --workspace ./my-books --client all
 
 ```text
 my-books/
-  bookforge.config.json               # 工作区全局默认配置
-  WORKFLOW.md                         # 快速工作流备忘
+  bookforge.config.json                    # 工作区全局默认配置
+  WORKFLOW.md                              # 快速工作流备忘
   books/<book_slug>/
-    .bookforge/state.db               # SQLite WAL 运行时状态库（真相源）
-    manifest.json                     # 书籍探测报告、路线配置与章节进度
+    .bookforge/state.db                    # SQLite WAL 运行时状态库（唯一真相源）
+    manifest.json                          # 书籍探测报告、路线配置与章节进度
     01_ingest/
-      book_ir.json                    # 完整 Unified Book IR 导出视图
-      images/                         # SHA-256 去重后的图片资源
+      book_ir.json                         # 完整 Unified Book IR 导出视图
+      images/                              # SHA-256 去重后的原书图片资源
+      image_regions_zh_polished.json       # （可选）图内文字像素级本地化清单
     02_bible/
-      glossary.json                   # 人工可编辑两级术语表
-      entities.json                   # 专有名词与实体对照表
-      style_guide.md                  # 中文出版译风指南
-      summaries.json                  # 章节摘要（用于跨章上下文衔接）
-    03_translation/chapters/          # 按章导出的翻译 JSON 视图
+      glossary.json                        # 人工可编辑两级术语表
+      entities.json                        # 专有名词与实体对照表
+      style_guide.md                       # 中文出版译风指南
+      summaries.json                       # 章节摘要（用于跨章上下文衔接）
+    03_translation/chapters/               # 按章导出的翻译 JSON 视图
     04_qa/
-      latest_qa_report.json           # 最近一次确定性 QA 校验报告
-      human_review_queue.md           # 超过重试上限的人工复核清单
-      layout_overflow_warnings.json   # PDF 覆盖层三级溢出告警清单
-    05_output/                        # 最终成品（EPUB / PDF / 双语 HTML / 重绘图表）
-    06_visual_diff/                   # 逐页并排视觉对比 PNG
+      latest_qa_report.json                # 最近一次确定性 QA 校验报告
+      human_review_queue.md                # 超过重试上限的人工复核清单
+      layout_overflow_warnings.json        # PDF 覆盖层三级溢出告警清单
+    05_output/
+      localized_assets/                    # 图内汉化 PNG 与矢量重绘图表（PNG/SVG）
+      <book_slug>_publish_zh.pdf           # 出版级像素还原 PDF（含目录跳转与双层书签）
+      <book_slug>_overlay_zh.pdf           # 标准坐标覆盖层 PDF
+      <book_slug>_zh.pdf / _zh.epub        # Typst 重排 PDF / 中文 EPUB
+      <book_slug>_bilingual.html           # 独立双语对照 HTML（含原图 vs 汉化图）
+    06_visual_diff/                        # 逐页并排视觉对比 PNG
 ```
 
 ---
@@ -99,10 +110,9 @@ bookforge triage my_book ./source/book.pdf -w ./my-books
 ```
 
 `triage` 会自动分析书籍格式、页数/章数、平均栏数、扫描页比例、公式密度、表格数量、图片去重数量与脚注分布，并自动推荐路线：
-
 - **EPUB 文件**：默认采用 `epub_inplace`（原地 DOM 回填）。
 - **单栏原生 PDF**：默认推荐 `reflow_typeset`（Typst 现代中文重排，可同时导出 PDF、EPUB 与双语 HTML）。
-- **双栏学术 PDF 或高密度插图混排手册**：默认推荐 `layout_preserving`（原版坐标擦除回填、保留原文字色与三级溢出降级）。
+- **双栏学术 PDF 或高密度插图混排手册**：默认推荐 `layout_preserving`（原版坐标擦除回填、原书字色/字体气质还原与三级溢出降级）。
 - **源语种自动探测**：自动识别英文（`en`）、日文（`ja`）与中文（`zh`）源文本。
 
 ### 步骤 2：空间/DOM 解析与锚点锁定（`ingest`）
@@ -221,14 +231,20 @@ bookforge qa run my_book -w ./my-books
 
 只要存在任意 `ERROR`，返回码为 `2` 并阻止后续 `rebuild` 构建。
 
-### 步骤 6：成品编译与多模态视觉核验（`rebuild` & `visual diff`）
+### 步骤 6：（可选）图内文字像素级本地化与图表重绘
+
+对于含大量嵌字示意图/律表的书籍，可在编译前完成图内汉化并注册至 SQLite `images.localized_path`：
+- **数据统计类图表**：使用内置矢量重绘命令 `bookforge chart redraw`（见第 4 节）。
+- **技术示意图 / 律表 / 界面截图**：使用 `ImageLocalizer`（需安装 `.[ocr]`）执行 OCR 提取、术语一致翻译、4 种擦除模式选型（`default` / `solid_bg` / `inpaint_full_box` / `pill_bg`）与多模态逐图精修，完整流程见 [图内文字像素级本地化工程指南](image_localization_guide.md)。
+
+### 步骤 7：成品编译与多模态视觉核验（`rebuild` & `visual diff`）
 
 ```bash
 # 单栏 PDF：同时编译中文 Typst PDF、EPUB 与双语对照 HTML
 bookforge rebuild my_book -f pdf -f epub -f bilingual_html -w ./my-books
 
-# 双栏学术 PDF：坐标覆盖回填 + 双语对照 HTML
-bookforge rebuild my_book -f overlay_pdf -f bilingual_html -w ./my-books
+# 高密度图解/双栏 PDF：出版级像素还原 PDF（自动宋体配对 + 汉化图替换 + 矢量目录跳转 + 双层书签）
+bookforge rebuild my_book -f publish_pdf -f overlay_pdf -f bilingual_html -w ./my-books
 
 # EPUB 原书：原地 DOM 回填 + 双语对照 HTML
 bookforge rebuild my_book -f epub -f bilingual_html -w ./my-books
@@ -237,12 +253,17 @@ bookforge rebuild my_book -f epub -f bilingual_html -w ./my-books
 针对 PDF 成品，运行逐页并排视觉对比：
 
 ```bash
+# 默认 1:1 单页结构对比（自动优先选择 *_publish_zh.pdf）
 bookforge visual diff my_book -w ./my-books --dpi 150
+
+# 若显式启用了 2 页前置封面/术语卡，通过 --page-offset 对齐正文页码
+bookforge visual diff my_book --page-offset 2 -w ./my-books --dpi 150
 ```
 
 在 `06_visual_diff/` 目录查看生成的 `page_001_diff.png` 等对比图，核验：
 - `glyph_missing_warnings` 为空（零缺字/豆腐块）。
-- 覆盖层模式如出现红框 `OVERFLOW` 标注，可根据 `04_qa/layout_overflow_warnings.json` 精简对应块译文后快速重编译。
+- 原书单页结构、页脚版权、字体风格、行距段距及全部汉化配图细节还原到位。
+- 如出现红框 `OVERFLOW` 标注，可根据 `04_qa/layout_overflow_warnings.json` 精简对应块译文后快速重编译。
 
 ---
 
@@ -269,7 +290,7 @@ bookforge chart redraw my_book img_001 --spec ./chart_spec.json -w ./my-books
 }
 ```
 
-重绘完成后重新执行 `bookforge rebuild`，中文图表将自动替换到 EPUB、Typst PDF 与 Overlay PDF 的对应位置。
+重绘完成后重新执行 `bookforge rebuild`，中文图表将自动替换到 EPUB、Typst PDF、Overlay PDF、Publish PDF 与双语 HTML 的对应位置。
 
 ---
 
