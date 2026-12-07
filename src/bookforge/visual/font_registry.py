@@ -72,6 +72,16 @@ OVERLAY_EMBED_SANS_CANDIDATES: tuple[tuple[str, str], ...] = (
 )
 
 
+OVERLAY_EMBED_BOLD_CANDIDATES: tuple[tuple[str, str], ...] = (
+    ("NotoSansCJKsc-Bold.otf", "Noto Sans CJK SC"),
+    ("NotoSansSC-Bold.ttf", "Noto Sans SC"),
+    ("NotoSansSC-Bold.otf", "Noto Sans SC"),
+    ("msyhbd.ttc", "Microsoft YaHei"),
+    ("Dengb.ttf", "DengXian"),
+    ("simhei.ttf", "SimHei"),
+)
+
+
 @dataclass(frozen=True)
 class FontMatch:
     """Resolved font file and family name."""
@@ -143,6 +153,25 @@ class FontRegistry:
     def cjk_overlay_sans(self) -> FontMatch | None:
         """Return fast single-face CJK sans font for PyMuPDF overlay + subsetting."""
         return self._find_first(OVERLAY_EMBED_SANS_CANDIDATES)
+
+    def cjk_overlay_pair(self) -> tuple[FontMatch | None, FontMatch | None]:
+        """Return (regular, bold) CJK font pair for publication-grade typographic hierarchy."""
+        # Prefer matched Microsoft YaHei Regular + Bold or Noto Sans CJK Regular + Bold when both exist
+        index = self._build_index()
+        paired = (
+            (("NotoSansCJKsc-Regular.otf", "Noto Sans CJK SC"), ("NotoSansCJKsc-Bold.otf", "Noto Sans CJK SC")),
+            (("NotoSansSC-Regular.ttf", "Noto Sans SC"), ("NotoSansSC-Bold.ttf", "Noto Sans SC")),
+            (("msyh.ttc", "Microsoft YaHei"), ("msyhbd.ttc", "Microsoft YaHei")),
+            (("Deng.ttf", "DengXian"), ("Dengb.ttf", "DengXian")),
+        )
+        for (reg_f, reg_fam), (bold_f, bold_fam) in paired:
+            rp = index.get(reg_f.lower())
+            bp = index.get(bold_f.lower())
+            if rp is not None and bp is not None:
+                return FontMatch(path=rp, family=reg_fam), FontMatch(path=bp, family=bold_fam)
+        reg = self.cjk_overlay_sans()
+        bold = self._find_first(OVERLAY_EMBED_BOLD_CANDIDATES) or reg
+        return reg, bold
 
     def configure_matplotlib(self) -> list[str]:
         """Explicitly register CJK + DejaVu Sans fallback chain via font_manager.addfont()."""

@@ -294,7 +294,11 @@ def cmd_rebuild(
     book_slug: Annotated[str, typer.Argument(help="Book slug.")],
     formats: Annotated[
         list[str] | None,
-        typer.Option("--format", "-f", help="Output format (epub|pdf|overlay_pdf|weasyprint_pdf|bilingual_html)."),
+        typer.Option(
+            "--format",
+            "-f",
+            help="Output format (epub|pdf|overlay_pdf|publish_pdf|weasyprint_pdf|bilingual_html).",
+        ),
     ] = None,
     force: Annotated[bool, typer.Option("--force", help="Override QA gate (debugging only).")] = False,
     workspace_dir: Annotated[Path, typer.Option("--workspace", "-w")] = Path("."),
@@ -324,6 +328,9 @@ def cmd_visual_diff(
     translated_pdf: Annotated[
         Path | None, typer.Option("--translated-pdf", help="Explicit translated PDF path.")
     ] = None,
+    page_offset: Annotated[
+        int, typer.Option("--page-offset", help="Front-matter page offset in translated PDF.")
+    ] = 0,
     dpi: Annotated[int, typer.Option("--dpi")] = 150,
     workspace_dir: Annotated[Path, typer.Option("--workspace", "-w")] = Path("."),
     json_out: Annotated[bool, typer.Option("--json")] = False,
@@ -335,6 +342,7 @@ def cmd_visual_diff(
         pages=pages,
         translated_pdf=translated_pdf,
         dpi=dpi,
+        translated_page_offset=page_offset,
     )
     _emit(res.model_dump(mode="json"), as_json=json_out, title=f"Visual Diff: {book_slug}")
 

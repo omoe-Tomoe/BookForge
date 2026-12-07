@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import html
+import os
 from pathlib import Path
 
 from bookforge.parsers.anchors import AnchorProtector
-from bookforge.schemas import Block, BlockKind, BookIR, Glossary
+from bookforge.schemas import Block, BlockKind, BookIR, Glossary, ImageAsset
 
 BILINGUAL_CSS = """\
 :root {
@@ -136,10 +137,39 @@ section.chapter { margin-bottom: 44px; }
 }
 .badge-strict { background: #dbeafe; color: #1d4ed8; }
 .badge-soft { background: #fef3c7; color: #92400e; }
+.figure-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+.figure-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.figure-card img {
+  width: 100%;
+  height: auto;
+  max-height: 460px;
+  object-fit: contain;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #ffffff;
+}
+.figure-cap {
+  font-size: 0.76rem;
+  color: var(--muted);
+  font-family: monospace;
+}
 @media (max-width: 960px) {
   .layout { grid-template-columns: 1fr; }
   nav.sidebar { position: static; height: auto; border-right: none; border-bottom: 1px solid var(--border); }
-  .pair { grid-template-columns: 1fr; }
+  .pair, .figure-pair { grid-template-columns: 1fr; }
   .col-en { border-right: none; border-bottom: 1px dashed var(--border); padding-right: 0; padding-bottom: 10px; }
 }
 """
@@ -159,18 +189,66 @@ def _render_plain_text(block: Block, is_target: bool) -> str:
 
 
 class BilingualHtmlBuilder:
-    """Generates a self-contained side-by-side EN/ZH HTML reading and review edition."""
+    """Generates a self-contained side-by-side Source/ZH HTML reading and review edition."""
 
     def rebuild(
         self,
         book_ir: BookIR,
         output_path: Path,
         glossary: Glossary | None = None,
+        book_dir: Path | None = None,
     ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         display_title = book_ir.title_zh.strip() or book_ir.title
         nav_links: list[str] = []
         sections: list[str] = []
+
+        # Index images by page when book_dir is supplied so diagrams render alongside text
+        images_by_page: dict[int, list[ImageAsset]] = {}
+        if book_dir is not None and book_ir.images:
+            for asset in book_ir.images:
+                if asset.pages:
+                    images_by_page.setdefault(asset.pages[0], []).append(asset)
+        rendered_assets: set[str] = set()
+
+        def _rel_src(rel_path: str) -> str:
+            assert book_dir is not None
+            full = (book_dir / rel_path).resolve()
+            return Path(os.path.relpath(full, output_path.parent.resolve())).as_posix()
+
+        def _render_page_figures(page_num: int) -> str:
+            if book_dir is None:
+                return ""
+            figs: list[str] = []
+            for asset in images_by_page.get(page_num, []):
+                if asset.asset_id in rendered_assets:
+                    continue
+                orig_file = book_dir / asset.extracted_path
+                loc_file = (book_dir / asset.localized_path) if asset.localized_path else None
+                if not orig_file.exists():
+                    continue
+                rendered_assets.add(asset.asset_id)
+                orig_url = html.escape(_rel_src(asset.extracted_path))
+                if loc_file is not None and loc_file.exists() and asset.localized_path:
+                    loc_url = html.escape(_rel_src(asset.localized_path))
+                    figs.append(
+                        f'<div class="figure-pair" id="fig-{html.escape(asset.asset_id)}">'
+                        f'<div class="figure-card"><div class="figure-cap">原图 · {html.escape(asset.asset_id)} (p.{page_num})</div>'
+                        f'<img src="{orig_url}" loading="lazy" alt="{html.escape(asset.asset_id)} original" /></div>'
+                        f'<div class="figure-card"><div class="figure-cap">中文汉化图解 · {html.escape(asset.asset_id)}</div>'
+                        f'<img src="{loc_url}" loading="lazy" alt="{html.escape(asset.asset_id)} localized" /></div>'
+                        "</div>"
+                    )
+                else:
+                    figs.append(
+                        f'<div class="figure-pair" id="fig-{html.escape(asset.asset_id)}">'
+                        f'<div class="figure-card"><div class="figure-cap">原图 · {html.escape(asset.asset_id)} (p.{page_num})</div>'
+                        f'<img src="{orig_url}" loading="lazy" alt="{html.escape(asset.asset_id)}" /></div>'
+                        f'<div class="figure-card"><div class="figure-cap">纯图 / 无需汉化</div>'
+                        f'<img src="{orig_url}" loading="lazy" alt="{html.escape(asset.asset_id)}" /></div>'
+                        "</div>"
+                    )
+            return "\n".join(figs)
 
         for chap in sorted(book_ir.chapters, key=lambda c: c.order):
             chap_title = chap.title_zh.strip() or chap.title
@@ -178,9 +256,15 @@ class BilingualHtmlBuilder:
                 f'<a href="#{html.escape(chap.chapter_id)}">{html.escape(chap_title)}</a>'
             )
             pairs_html: list[str] = []
+            prev_page: int | None = None
             for block in sorted(chap.blocks, key=lambda b: b.order):
                 if block.kind == BlockKind.IMAGE_PLACEHOLDER:
                     continue
+                if prev_page is not None and block.page != prev_page:
+                    fig_html = _render_page_figures(prev_page)
+                    if fig_html:
+                        pairs_html.append(fig_html)
+                prev_page = block.page
                 en_html = _render_plain_text(block, is_target=False)
                 zh_html = _render_plain_text(block, is_target=True)
                 kind_cls = f"kind-{block.kind.value}"
@@ -190,6 +274,10 @@ class BilingualHtmlBuilder:
                     f'<div class="col-zh"><div class="block-tag">中文译文</div><div>{zh_html}</div></div>'
                     "</div>"
                 )
+            if prev_page is not None:
+                fig_html = _render_page_figures(prev_page)
+                if fig_html:
+                    pairs_html.append(fig_html)
 
             summary_html = (
                 f'<div class="sub">章节摘要：{html.escape(chap.summary_zh)}</div>'
@@ -206,6 +294,7 @@ class BilingualHtmlBuilder:
 
         glossary_html = ""
         if glossary and glossary.terms:
+            src_col_label = "原文" if book_ir.source_lang != "en" else "English"
             rows = []
             for t in glossary.terms:
                 badge = (
@@ -221,7 +310,7 @@ class BilingualHtmlBuilder:
             glossary_html = (
                 '<section class="glossary-panel" id="glossary">'
                 "<h2>术语表（Two-Tier Glossary）</h2>"
-                "<table><thead><tr><th>English</th><th>中文</th><th>级别</th><th>禁用译法</th><th>说明</th></tr></thead>"
+                f"<table><thead><tr><th>{src_col_label}</th><th>中文</th><th>级别</th><th>禁用译法</th><th>说明</th></tr></thead>"
                 f"<tbody>{''.join(rows)}</tbody></table></section>"
             )
             nav_links.append('<a href="#glossary">术语表（Glossary）</a>')

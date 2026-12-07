@@ -38,6 +38,31 @@ class VisualDiffRenderer:
     def __init__(self, font_registry: FontRegistry | None = None) -> None:
         self.font_registry = font_registry or FontRegistry()
 
+    def render_single_pages(
+        self,
+        pdf_path: Path,
+        output_dir: Path,
+        pages: list[int],
+        prefix: str = "front_page",
+        dpi: int = 150,
+    ) -> list[Path]:
+        """Render standalone pages (e.g. editorial cover / glossary front matter) as PNGs."""
+        if not pdf_path.exists():
+            raise FileNotFoundError(f"PDF not found: {pdf_path}")
+        output_dir.mkdir(parents=True, exist_ok=True)
+        out_paths: list[Path] = []
+        doc = pymupdf.open(str(pdf_path))
+        try:
+            for p_num in sorted(set(pages)):
+                if 1 <= p_num <= len(doc):
+                    img = _render_pdf_page_to_pil(doc, p_num - 1, dpi=dpi)
+                    out_file = output_dir / f"{prefix}_{p_num:03d}.png"
+                    img.save(str(out_file), format="PNG")
+                    out_paths.append(out_file.resolve())
+        finally:
+            doc.close()
+        return out_paths
+
     def render_diff(
         self,
         book_slug: str,
@@ -47,6 +72,7 @@ class VisualDiffRenderer:
         pages: list[int] | None = None,
         overflow_warnings_path: Path | None = None,
         dpi: int = 150,
+        translated_page_offset: int = 0,
     ) -> VisualDiffResult:
         if not source_pdf.exists():
             raise FileNotFoundError(f"Source PDF not found: {source_pdf}")
@@ -72,7 +98,8 @@ class VisualDiffRenderer:
         zoom = dpi / 72.0
 
         try:
-            max_pages = max(len(src_doc), len(tgt_doc))
+            aligned_tgt_pages = max(0, len(tgt_doc) - translated_page_offset)
+            max_pages = max(len(src_doc), aligned_tgt_pages)
             target_pages = sorted(set(pages)) if pages else list(range(1, max_pages + 1))
 
             for p_num in target_pages:
@@ -84,20 +111,21 @@ class VisualDiffRenderer:
                 else:
                     left_img = Image.new("RGB", (int(595 * zoom), int(842 * zoom)), (245, 245, 245))
 
-                if p_num <= len(tgt_doc):
-                    tgt_page = tgt_doc[p_num - 1]
-                    right_img = _render_pdf_page_to_pil(tgt_doc, p_num - 1, dpi=dpi)
+                tgt_p_num = p_num + translated_page_offset
+                if 1 <= tgt_p_num <= len(tgt_doc):
+                    tgt_page = tgt_doc[tgt_p_num - 1]
+                    right_img = _render_pdf_page_to_pil(tgt_doc, tgt_p_num - 1, dpi=dpi)
                     # Check translated page text & fonts for missing glyphs / tofu boxes
                     page_text = tgt_page.get_text("text") or ""
                     for bad_ch in TOFU_CHARS:
                         if bad_ch in page_text:
                             glyph_warnings.append(
-                                f"Page {p_num}: Glyph Missing replacement character {bad_ch!r} detected."
+                                f"Page {tgt_p_num}: Glyph Missing replacement character {bad_ch!r} detected."
                             )
                     page_fonts = tgt_page.get_fonts(full=True)
                     if page_text.strip() and not page_fonts:
                         glyph_warnings.append(
-                            f"Page {p_num}: No embedded fonts reported for non-empty translated page."
+                            f"Page {tgt_p_num}: No embedded fonts reported for non-empty translated page."
                         )
                 else:
                     right_img = Image.new("RGB", (left_img.width, left_img.height), (245, 245, 245))
@@ -136,7 +164,7 @@ class VisualDiffRenderer:
                 status_tag = f"  [OVERFLOW x{len(page_overflows)}]" if page_overflows else "  [OK]"
                 draw.text(
                     (right_x, 11),
-                    f"BookForge 中文译本 — Page {p_num} / {len(tgt_doc)}{status_tag}",
+                    f"BookForge 中文译本 — Page {tgt_p_num} / {len(tgt_doc)}{status_tag}",
                     fill=(254, 202, 202) if page_overflows else (187, 247, 208),
                     font=header_font,
                 )

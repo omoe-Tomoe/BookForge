@@ -301,7 +301,9 @@ class BookForgeService:
                     }
             elif key in ("bilingual_html", "html", "bilingual"):
                 target = out_dir / f"{book_slug}_bilingual.html"
-                BilingualHtmlBuilder().rebuild(book_ir, target, glossary=glossary)
+                BilingualHtmlBuilder().rebuild(
+                    book_ir, target, glossary=glossary, book_dir=state.paths.book_dir
+                )
                 outputs["bilingual_html"] = {"path": str(target)}
             elif key in ("pdf", "typst_pdf", "reflow_pdf"):
                 from bookforge.rebuilders.typst_builder import TypstReflowBuilder
@@ -324,11 +326,26 @@ class BookForgeService:
                     state.paths.book_dir,
                     target,
                     overflow_report_path=state.paths.layout_overflow_path,
+                    glossary=glossary,
+                    localize_chrome=True,
                 )
                 outputs["overlay_pdf"] = res
+            elif key in ("publish_pdf", "overlay_publish_pdf"):
+                from bookforge.rebuilders.pdf_overlay import PdfOverlayBuilder
+
+                target = out_dir / f"{book_slug}_publish_zh.pdf"
+                res = PdfOverlayBuilder().rebuild(
+                    book_ir,
+                    state.paths.book_dir,
+                    target,
+                    overflow_report_path=state.paths.layout_overflow_path,
+                    publish_edition=True,
+                    glossary=glossary,
+                )
+                outputs["publish_pdf"] = res
             else:
                 raise ValueError(
-                    f"Unsupported rebuild format '{fmt}'. Choose from: epub, pdf, overlay_pdf, weasyprint_pdf, bilingual_html."
+                    f"Unsupported rebuild format '{fmt}'. Choose from: epub, pdf, overlay_pdf, publish_pdf, weasyprint_pdf, bilingual_html."
                 )
 
         manifest.phase = BookPhase.REBUILT
@@ -349,6 +366,7 @@ class BookForgeService:
         pages: list[int] | None = None,
         translated_pdf: str | Path | None = None,
         dpi: int = 150,
+        translated_page_offset: int = 0,
     ) -> VisualDiffResult:
         from bookforge.visual.diff_renderer import VisualDiffRenderer
 
@@ -362,6 +380,7 @@ class BookForgeService:
             target_pdf = Path(translated_pdf).resolve()
         else:
             candidates = [
+                state.paths.output_dir / f"{book_slug}_publish_zh.pdf",
                 state.paths.output_dir / f"{book_slug}_overlay_zh.pdf",
                 state.paths.output_dir / f"{book_slug}_zh.pdf",
             ]
@@ -377,6 +396,7 @@ class BookForgeService:
             pages=pages,
             overflow_warnings_path=state.paths.layout_overflow_path,
             dpi=dpi,
+            translated_page_offset=translated_page_offset,
         )
         if result.passed:
             manifest.phase = BookPhase.VISUAL_VERIFIED
