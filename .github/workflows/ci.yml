@@ -1,0 +1,50 @@
+name: BookForge CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  lint-and-typecheck:
+    name: Ruff & Mypy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Sync dependencies
+        run: uv sync --extra dev
+      - name: Ruff lint
+        run: uv run ruff check src tests benchmarks
+      - name: Mypy typecheck
+        run: uv run mypy src
+
+  test-matrix:
+    name: Test Matrix (${{ matrix.os }} / Python ${{ matrix.python-version }})
+    needs: lint-and-typecheck
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Noto CJK fonts (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-dejavu-core fontconfig
+          fc-cache -fv
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Sync dependencies
+        run: uv sync --extra dev
+      - name: Run full unit & E2E test suite
+        run: uv run pytest tests -v --cov=bookforge --cov-report=term-missing
+      - name: Verify package wheel & sdist build
+        run: uv build
