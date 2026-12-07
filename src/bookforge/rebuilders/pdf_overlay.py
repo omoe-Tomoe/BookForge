@@ -481,6 +481,7 @@ class PdfOverlayBuilder:
         footer_notice: str | None = None,
         add_front_matter: bool = False,
         add_bookmarks: bool = True,
+        marginal_notes: dict[int, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         """Rebuild layout-preserving Chinese PDF with pixel-faithful typography.
 
@@ -1154,6 +1155,32 @@ class PdfOverlayBuilder:
                         actual_y1 - max(0.0, (chosen_lh - 1.0) * chosen_fs * 0.45),
                     )
                     rendered_history.append((blk, blk.bbox, visual_y1))
+
+                # Step 4.5: Optional subtle PDF marginal notes for untranslated dense graphic regions
+                if marginal_notes and p_num in marginal_notes:
+                    for note in marginal_notes[p_num]:
+                        n_rect = pymupdf.Rect(*note["bbox"])
+                        n_color = str(note.get("color_hex", "#333333"))
+                        n_fs = float(note.get("font_size", 7.8))
+                        n_text = str(note["text"]).strip().translate(CJK_OVERLAY_CHAR_NORM)
+                        if not n_text:
+                            continue
+                        n_css = _build_overlay_css(
+                            reg_filename,
+                            bold_filename,
+                            fontsize=n_fs,
+                            lineheight=1.42,
+                            align=str(note.get("align", "left")),
+                            is_bold=False,
+                            color=n_color,
+                        )
+                        page.insert_htmlbox(
+                            n_rect,
+                            html.escape(n_text).replace("\n", "<br/>"),
+                            css=n_css,
+                            scale_low=0.7,
+                            archive=archive,
+                        )
 
             # Step 5: Optional Front Matter (disabled by default to preserve 1:1 original single-page structure)
             front_pages_count = 0

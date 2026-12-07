@@ -43,6 +43,11 @@ class ImageTextRegion(BaseModel):
     bg_is_clean: bool = True
     avg_line_height: float = 24.0
     is_bold: bool = False
+    align: str = Field(default="left", pattern="^(left|center)$")
+    erase_mode: str = Field(
+        default="default", pattern="^(default|solid_bg|inpaint_full_box|pill_bg)$"
+    )
+    extra_erase_boxes: list[tuple[int, int, int, int]] = Field(default_factory=list)
     confidence: float = 1.0
 
 
@@ -370,17 +375,40 @@ class ImageLocalizer:
 
         # Pass 1: Erase ONLY translated regions using line-level tight boxes + border-protected inpainting
         inpaint_mask = np.zeros((h, w), dtype=np.uint8)
+        inpaint_radius = 4
         for reg in manifest.regions:
             if reg.keep_original or not reg.translated_zh.strip():
                 continue
-            boxes_to_erase = reg.line_bboxes if reg.line_bboxes else [reg.bbox]
+            boxes_to_erase = list(reg.line_bboxes if reg.line_bboxes else [reg.bbox]) + list(
+                reg.extra_erase_boxes
+            )
             for bx0, by0, bx1, by1 in boxes_to_erase:
-                pad_x = 4 if (reg.bg_is_clean and all(c > 230 for c in reg.bg_rgb)) else 2
+                bw_box = max(1, bx1 - bx0)
+                pad_x = (
+                    3
+                    if (reg.bg_is_clean and all(c > 230 for c in reg.bg_rgb) and bw_box >= 90)
+                    else 2
+                )
                 ex0 = max(0, bx0 - pad_x)
                 ey0 = max(0, by0 - 2)
                 ex1 = min(w, bx1 + pad_x)
                 ey1 = min(h, by1 + 2)
                 if ex1 <= ex0 or ey1 <= ey0:
+                    continue
+
+                if reg.erase_mode == "solid_bg":
+                    arr[ey0:ey1, ex0:ex1] = reg.bg_rgb
+                    continue
+
+                if reg.erase_mode == "inpaint_full_box":
+                    inpaint_mask[ey0:ey1, ex0:ex1] = 255
+                    inpaint_radius = 6
+                    continue
+
+                if reg.erase_mode == "pill_bg":
+                    # Fully inpaint original Japanese box cleanly first; Pass 2 renders a crisp pill behind Chinese text
+                    inpaint_mask[ey0:ey1, ex0:ex1] = 255
+                    inpaint_radius = 6
                     continue
 
                 patch = arr[ey0:ey1, ex0:ex1]
@@ -390,8 +418,8 @@ class ImageLocalizer:
                     fg_rgb, _, _ = _sample_colors(arr, (bx0, by0, bx1, by1))
                 bg = np.array(reg.bg_rgb, dtype=np.float32)
                 fg_bg_dist = _color_dist(fg_rgb, reg.bg_rgb)
-                max_thresh = 26.0 if (reg.bg_is_clean and np.all(bg > 235)) else 36.0
-                ink_thresh = max(16.0, min(max_thresh, fg_bg_dist * 0.42))
+                max_thresh = 20.0 if (reg.bg_is_clean and bool(np.all(bg > 235))) else 32.0
+                ink_thresh = max(14.0, min(max_thresh, fg_bg_dist * 0.42))
                 dist_bg = np.linalg.norm(patch.astype(np.float32) - bg, axis=2)
                 ink = (dist_bg > ink_thresh).astype(np.uint8) * 255
 
@@ -435,7 +463,9 @@ class ImageLocalizer:
 
         if np.any(inpaint_mask > 0):
             bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
-            inpainted = cv2.inpaint(bgr, inpaint_mask, inpaintRadius=4, flags=cv2.INPAINT_TELEA)
+            inpainted = cv2.inpaint(
+                bgr, inpaint_mask, inpaintRadius=inpaint_radius, flags=cv2.INPAINT_TELEA
+            )
             arr = cv2.cvtColor(inpainted, cv2.COLOR_BGR2RGB)
 
         out_img = Image.fromarray(arr)
@@ -511,6 +541,14 @@ class ImageLocalizer:
                 if other.region_id == reg.region_id:
                     continue
                 ox0, oy0, ox1, oy1 = other.bbox
+                # Ignore absorbed/disabled regions that lie substantially inside reg.bbox
+                ix0, iy0 = max(x0, ox0), max(y0, oy0)
+                ix1, iy1 = min(x1, ox1), min(y1, oy1)
+                if ix1 > ix0 and iy1 > iy0:
+                    inter_area = (ix1 - ix0) * (iy1 - iy0)
+                    other_area = max(1, (ox1 - ox0) * (oy1 - oy0))
+                    if other.keep_original and not other.translated_zh.strip() and inter_area >= other_area * 0.35:
+                        continue
                 # Horizontally to the right and overlapping in Y
                 if ox0 >= x1 - 4 and not (oy1 <= y0 + 2 or oy0 >= y1 - 2):
                     right_limit = min(right_limit, max(x1, ox0 - 6))
@@ -557,11 +595,36 @@ class ImageLocalizer:
             if total_h <= box_h and max_w <= target_w + 4:
                 break
 
-        # Vertically center within original box (clamped to never overflow below y1)
+        # Vertically center within original box (supporting center align, pill_bg, and staggered line_bboxes)
         total_h = len(chosen_lines) * chosen_line_h
         cur_y = y0 + max(0, (box_h - total_h) // 2)
-        for ln in chosen_lines:
-            draw.text((x0, cur_y), ln, fill=reg.fg_rgb, font=chosen_font)
+        use_staggered_x0 = (
+            reg.align != "center"
+            and len(reg.line_bboxes) == len(chosen_lines)
+            and len(chosen_lines) >= 2
+            and (max(lb[0] for lb in reg.line_bboxes) - min(lb[0] for lb in reg.line_bboxes)) > 25
+        )
+        for idx_ln, ln in enumerate(chosen_lines):
+            lw_px = _measure_width(draw, ln, chosen_font)
+            if reg.align == "center":
+                draw_x = x0 + max(0, (box_w - lw_px) // 2)
+            elif use_staggered_x0:
+                # Respect per-line original x0 offset so arrow-dodging indents stay clear of arrows
+                cand_x = reg.line_bboxes[idx_ln][0]
+                draw_x = cand_x if (cand_x + lw_px <= x1 + safe_extra_w + 8) else x0
+            else:
+                draw_x = x0
+            if reg.erase_mode == "pill_bg":
+                pad = max(3, chosen_font.size // 6 if hasattr(chosen_font, "size") else 4)
+                draw.rounded_rectangle(
+                    [
+                        (max(0, draw_x - pad), max(0, cur_y - 1)),
+                        (min(w_img - 1, draw_x + lw_px + pad), min(h_img - 1, cur_y + chosen_line_h)),
+                    ],
+                    radius=max(3, pad),
+                    fill=reg.bg_rgb,
+                )
+            draw.text((draw_x, cur_y), ln, fill=reg.fg_rgb, font=chosen_font)
             cur_y += chosen_line_h
 
     def _draw_vertical_text(
