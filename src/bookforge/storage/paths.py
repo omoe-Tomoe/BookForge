@@ -42,6 +42,10 @@ class BookProjectPaths:
         return self.ingest_dir / "images"
 
     @property
+    def image_regions_path(self) -> Path:
+        return self.ingest_dir / "image_regions.json"
+
+    @property
     def bible_dir(self) -> Path:
         return self.book_dir / "02_bible"
 

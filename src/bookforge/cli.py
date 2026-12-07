@@ -32,12 +32,16 @@ bible_app = typer.Typer(help="Manage Translation Bible (two-tier glossary, entit
 qa_app = typer.Typer(help="Run 6 deterministic hard QA gates.")
 visual_app = typer.Typer(help="Render side-by-side visual diffs and verify CJK glyphs.")
 chart_app = typer.Typer(help="Vector chart localization redraw workflow.")
+image_app = typer.Typer(help="Pixel-accurate OCR image text localization workflow.")
+block_app = typer.Typer(help="Inspect and edit semantic blocks transactionally.")
 
 app.add_typer(chunk_app, name="chunk")
 app.add_typer(bible_app, name="bible")
 app.add_typer(qa_app, name="qa")
 app.add_typer(visual_app, name="visual")
 app.add_typer(chart_app, name="chart")
+app.add_typer(image_app, name="image")
+app.add_typer(block_app, name="block")
 
 console = Console()
 
@@ -362,6 +366,155 @@ def cmd_chart_redraw(
     svc = BookForgeService(workspace_dir)
     res = svc.chart_redraw(book_slug=book_slug, asset_id=asset_id, spec=spec)
     _emit(res, as_json=json_out, title=f"Chart Localized: {asset_id}")
+
+
+@image_app.command("extract")
+def cmd_image_extract(
+    book_slug: Annotated[str, typer.Argument(help="Book slug.")],
+    asset_ids: Annotated[
+        list[str] | None, typer.Option("--asset", "-a", help="Specific asset_id to extract (repeatable).")
+    ] = None,
+    output_path: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Custom output manifest JSON path.")
+    ] = None,
+    workspace_dir: Annotated[Path, typer.Option("--workspace", "-w")] = Path("."),
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Extract OCR text regions and ink/background colors from book image assets."""
+    svc = BookForgeService(workspace_dir)
+    res = svc.image_extract(book_slug=book_slug, asset_ids=asset_ids, output_path=output_path)
+    _emit(res, as_json=json_out, title=f"Image Regions Extracted: {book_slug}")
+
+
+@image_app.command("scan")
+def cmd_image_scan(
+    book_slug: Annotated[str, typer.Argument(help="Book slug.")],
+    regions_path: Annotated[
+        Path | None, typer.Option("--regions", "-r", help="Path to image regions manifest JSON.")
+    ] = None,
+    ocr_residual: Annotated[
+        bool, typer.Option("--ocr-residual", help="Run RapidOCR residual source-kana scan on localized PNGs.")
+    ] = False,
+    workspace_dir: Annotated[Path, typer.Option("--workspace", "-w")] = Path("."),
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Scan image localization regions for overlaps, staggered lines, complex backgrounds, and residual kana."""
+    svc = BookForgeService(workspace_dir)
+    res = svc.image_scan(
+        book_slug=book_slug, regions_path=regions_path, run_ocr_residual=ocr_residual
+    )
+    _emit(res, as_json=json_out, title=f"Image Defect Scan: {book_slug}")
+
+
+@image_app.command("patch")
+def cmd_image_patch(
+    book_slug: Annotated[str, typer.Argument(help="Book slug.")],
+    patch_payload: Annotated[
+        str,
+        typer.Option(
+            "--payload",
+            "-f",
+            help="JSON string or file path mapping asset_id -> list of patch actions.",
+        ),
+    ],
+    regions_path: Annotated[
+        Path | None, typer.Option("--regions", "-r", help="Path to image regions manifest JSON.")
+    ] = None,
+    workspace_dir: Annotated[Path, typer.Option("--workspace", "-w")] = Path("."),
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Apply validated surgical region patches (update_region|split_region|keep_original|add_region)."""
+    raw = _load_json_arg(patch_payload)
+    patches = raw.get("patches", raw) if isinstance(raw, dict) else raw
+    svc = BookForgeService(workspace_dir)
+    res = svc.image_patch(book_slug=book_slug, patches=patches, regions_path=regions_path)
+    _emit(res, as_json=json_out, title=f"Image Manifest Patched: {book_slug}")
+
+
+@image_app.command("render")
+def cmd_image_render(
+    book_slug: Annotated[str, typer.Argument(help="Book slug.")],
+    regions_path: Annotated[
+        Path | None, typer.Option("--regions", "-r", help="Path to image regions manifest JSON.")
+    ] = None,
+    asset_ids: Annotated[
+        list[str] | None, typer.Option("--asset", "-a", help="Specific asset_id to render (repeatable).")
+    ] = None,
+    workspace_dir: Annotated[Path, typer.Option("--workspace", "-w")] = Path("."),
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Render localized Chinese PNG assets from manifest and register them in SQLite."""
+    svc = BookForgeService(workspace_dir)
+    res = svc.image_render(book_slug=book_slug, regions_path=regions_path, asset_ids=asset_ids)
+    _emit(res, as_json=json_out, title=f"Localized Images Rendered: {book_slug}")
+
+
+@block_app.command("inspect")
+def cmd_block_inspect(
+    book_slug: Annotated[str, typer.Argument(help="Book slug.")],
+    page: Annotated[int | None, typer.Option("--page", "-p", help="Filter by 1-based page number.")] = None,
+    chapter_id: Annotated[str | None, typer.Option("--chapter", "-c", help="Filter by chapter_id.")] = None,
+    workspace_dir: Annotated[Path, typer.Option("--workspace", "-w")] = Path("."),
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Inspect semantic blocks by page or chapter."""
+    svc = BookForgeService(workspace_dir)
+    res = svc.block_inspect(book_slug=book_slug, page=page, chapter_id=chapter_id)
+    _emit(res, as_json=json_out, title=f"Blocks: {book_slug}")
+
+
+@block_app.command("merge")
+def cmd_block_merge(
+    book_slug: Annotated[str, typer.Argument(help="Book slug.")],
+    target_block_id: Annotated[str, typer.Argument(help="Block ID to keep as the merged target.")],
+    source_block_ids: Annotated[
+        list[str], typer.Option("--source", "-s", help="Block ID to absorb into target (repeatable).")
+    ],
+    separator: Annotated[str, typer.Option("--separator", help="Separator for joining text.")] = "\n",
+    merged_zh: Annotated[str | None, typer.Option("--merged-zh", help="Optional merged Chinese text.")] = None,
+    workspace_dir: Annotated[Path, typer.Option("--workspace", "-w")] = Path("."),
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Transactionally merge split blocks, recomputing bbox, anchors, source_hash, and term index."""
+    svc = BookForgeService(workspace_dir)
+    res = svc.block_merge(
+        book_slug=book_slug,
+        target_block_id=target_block_id,
+        source_block_ids=source_block_ids,
+        separator=separator,
+        merged_zh=merged_zh,
+    )
+    _emit(res, as_json=json_out, title=f"Block Merged: {target_block_id}")
+
+
+@block_app.command("patch")
+def cmd_block_patch(
+    book_slug: Annotated[str, typer.Argument(help="Book slug.")],
+    block_id: Annotated[str, typer.Argument(help="Block ID to patch.")],
+    source_text: Annotated[str | None, typer.Option("--source-text", help="Updated source text.")] = None,
+    bbox_json: Annotated[str | None, typer.Option("--bbox", help="JSON array [x0, y0, x1, y1].")] = None,
+    kind: Annotated[str | None, typer.Option("--kind", help="Updated BlockKind value.")] = None,
+    final_zh: Annotated[str | None, typer.Option("--final-zh", help="Updated Chinese translation.")] = None,
+    workspace_dir: Annotated[Path, typer.Option("--workspace", "-w")] = Path("."),
+    json_out: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Transactionally patch a block's source text, bbox, kind, or translation."""
+    parsed_bbox: tuple[float, float, float, float] | None = None
+    if bbox_json is not None:
+        raw_bb = json.loads(bbox_json)
+        if not isinstance(raw_bb, list) or len(raw_bb) != 4:
+            raise typer.BadParameter("--bbox must be a JSON array of 4 numbers [x0, y0, x1, y1].")
+        parsed_bbox = (float(raw_bb[0]), float(raw_bb[1]), float(raw_bb[2]), float(raw_bb[3]))
+    svc = BookForgeService(workspace_dir)
+    res = svc.block_patch(
+        book_slug=book_slug,
+        block_id=block_id,
+        source_text=source_text,
+        bbox=parsed_bbox,
+        kind=kind,
+        final_zh=final_zh,
+    )
+    _emit(res, as_json=json_out, title=f"Block Patched: {block_id}")
 
 
 @app.command("status")

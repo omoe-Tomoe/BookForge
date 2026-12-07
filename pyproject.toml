@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bookforge"
-version = "1.4.0"
+version = "1.5.0"
 description = "Open-source book translation engineering framework for EPUB and native PDF (CLI + MCP + Unified Book IR)"
 readme = "README.md"
 license = { text = "Apache-2.0" }

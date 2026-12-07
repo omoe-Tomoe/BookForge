@@ -187,8 +187,18 @@ async def test_cli_and_mcp_server_tool_registration(tmp_path: Path) -> None:
         "bookforge_impact",
         "bookforge_rebuild",
         "bookforge_visual_diff",
+        "bookforge_status",
+        "bookforge_sync",
+        "bookforge_chart_redraw",
+        "bookforge_image_extract",
+        "bookforge_image_scan",
+        "bookforge_image_patch",
+        "bookforge_image_render",
+        "bookforge_block_inspect",
+        "bookforge_block_merge",
+        "bookforge_block_patch",
     }
-    assert required.issubset(tool_names)
+    assert required == tool_names
 
     # Exercise an actual MCP tool call via call_tool
     result = await mcp.call_tool("bookforge_status", {"params": {"book_slug": "cli_book"}})

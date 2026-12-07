@@ -1274,3 +1274,221 @@ class StateManager:
     def compute_chapter_progress(self) -> list[ChapterProgress]:
         with self._connect() as conn:
             return self._compute_chapter_progress_conn(conn)
+
+    # ------------------------------------------------------------------
+    # Transactional Block Inspection & Structural Editing
+    # ------------------------------------------------------------------
+    def inspect_blocks(
+        self,
+        *,
+        page: int | None = None,
+        chapter_id: str | None = None,
+    ) -> list[Block]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if page is not None:
+            clauses.append("page = ?")
+            params.append(page)
+        if chapter_id is not None:
+            clauses.append("chapter_id = ?")
+            params.append(chapter_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM blocks {where} ORDER BY ord ASC",
+                params,
+            ).fetchall()
+        return [self._row_to_block(r) for r in rows]
+
+    def _compile_glossary_conn(
+        self, conn: sqlite3.Connection
+    ) -> list[tuple[GlossaryTerm, re.Pattern[str]]]:
+        term_rows = conn.execute("SELECT * FROM glossary").fetchall()
+        compiled: list[tuple[GlossaryTerm, re.Pattern[str]]] = []
+        for r in term_rows:
+            term = GlossaryTerm(
+                term_id=str(r["term_id"]),
+                en=str(r["en"]),
+                zh=str(r["zh"]),
+                strict=bool(r["strict"]),
+                aliases=json.loads(r["aliases_json"]),
+                forbidden=json.loads(r["forbidden_json"]),
+                keep_en=bool(r["keep_en"]),
+                scope=str(r["scope"]),
+                note=str(r["note"]),
+            )
+            compiled.append((term, compile_english_term_pattern(term.en)))
+        return compiled
+
+    def patch_block(
+        self,
+        block_id: str,
+        *,
+        source_text: str | None = None,
+        bbox: tuple[float, float, float, float] | None = None,
+        kind: BlockKind | None = None,
+        final_zh: str | None = None,
+    ) -> Block:
+        from bookforge.parsers.anchors import AnchorProtector
+        from bookforge.schemas import compute_source_hash
+
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM blocks WHERE block_id = ?", (block_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Block '{block_id}' not found.")
+            blk = self._row_to_block(row)
+
+            new_source = source_text if source_text is not None else blk.source_text
+            if source_text is not None:
+                protected, anchors = AnchorProtector().protect(new_source)
+                new_hash = compute_source_hash(new_source)
+            else:
+                protected, anchors, new_hash = blk.protected_text, blk.anchors, blk.source_hash
+
+            new_bbox = bbox if bbox is not None else blk.bbox
+            new_kind = kind if kind is not None else blk.kind
+            new_final_zh = final_zh if final_zh is not None else blk.translation.final_zh
+            new_draft_zh = final_zh if final_zh is not None else blk.translation.draft_zh
+            new_status = blk.translation.status
+            if source_text is not None and final_zh is None and new_status == BlockStatus.APPROVED:
+                new_status = BlockStatus.STALE
+
+            now = utc_now_iso()
+            conn.execute(
+                """
+                UPDATE blocks
+                SET kind = ?, bbox_json = ?, source_text = ?, protected_text = ?,
+                    anchors_json = ?, source_hash = ?, draft_zh = ?, final_zh = ?,
+                    status = ?, updated_at = ?
+                WHERE block_id = ?
+                """,
+                (
+                    new_kind.value,
+                    json.dumps(list(new_bbox)) if new_bbox is not None else None,
+                    new_source,
+                    protected,
+                    json.dumps(anchors, ensure_ascii=False),
+                    new_hash,
+                    new_draft_zh,
+                    new_final_zh,
+                    new_status.value,
+                    now,
+                    block_id,
+                ),
+            )
+            compiled = self._compile_glossary_conn(conn)
+            self._index_block_terms(
+                conn,
+                block_id=block_id,
+                chapter_id=blk.chapter_id,
+                source_text=new_source,
+                target_zh=new_final_zh or new_draft_zh,
+                compiled_terms=compiled,
+            )
+            updated_row = conn.execute(
+                "SELECT * FROM blocks WHERE block_id = ?", (block_id,)
+            ).fetchone()
+            assert updated_row is not None
+            return self._row_to_block(updated_row)
+
+    def merge_blocks(
+        self,
+        target_block_id: str,
+        source_block_ids: list[str],
+        *,
+        separator: str = "\n",
+        merged_zh: str | None = None,
+    ) -> dict[str, Any]:
+        from bookforge.parsers.anchors import AnchorProtector
+        from bookforge.schemas import compute_source_hash
+
+        src_ids = [sid for sid in source_block_ids if sid != target_block_id]
+        if not src_ids:
+            raise ValueError("source_block_ids must contain at least one distinct block_id.")
+
+        with self._connect() as conn:
+            t_row = conn.execute(
+                "SELECT * FROM blocks WHERE block_id = ?", (target_block_id,)
+            ).fetchone()
+            if t_row is None:
+                raise KeyError(f"Target block '{target_block_id}' not found.")
+            target = self._row_to_block(t_row)
+
+            absorbed: list[Block] = []
+            for sid in src_ids:
+                s_row = conn.execute("SELECT * FROM blocks WHERE block_id = ?", (sid,)).fetchone()
+                if s_row is None:
+                    raise KeyError(f"Source block '{sid}' not found.")
+                absorbed.append(self._row_to_block(s_row))
+
+            ordered = sorted([target, *absorbed], key=lambda b: b.order)
+            new_source = separator.join(b.source_text for b in ordered if b.source_text)
+            protected, anchors = AnchorProtector().protect(new_source)
+            new_hash = compute_source_hash(new_source)
+
+            bboxes = [b.bbox for b in ordered if b.bbox is not None]
+            new_bbox: tuple[float, float, float, float] | None = None
+            if bboxes:
+                new_bbox = (
+                    min(bb[0] for bb in bboxes),
+                    min(bb[1] for bb in bboxes),
+                    max(bb[2] for bb in bboxes),
+                    max(bb[3] for bb in bboxes),
+                )
+
+            if merged_zh is not None:
+                new_final_zh = merged_zh
+                new_draft_zh = merged_zh
+                new_status = target.translation.status
+            else:
+                parts_zh = [b.translation.effective_zh for b in ordered if b.translation.effective_zh]
+                new_final_zh = separator.join(parts_zh)
+                new_draft_zh = new_final_zh
+                new_status = BlockStatus.STALE if new_final_zh else BlockStatus.PENDING
+
+            now = utc_now_iso()
+            conn.execute(
+                """
+                UPDATE blocks
+                SET bbox_json = ?, source_text = ?, protected_text = ?,
+                    anchors_json = ?, source_hash = ?, draft_zh = ?, final_zh = ?,
+                    status = ?, updated_at = ?
+                WHERE block_id = ?
+                """,
+                (
+                    json.dumps(list(new_bbox)) if new_bbox is not None else None,
+                    new_source,
+                    protected,
+                    json.dumps(anchors, ensure_ascii=False),
+                    new_hash,
+                    new_draft_zh,
+                    new_final_zh,
+                    new_status.value,
+                    now,
+                    target_block_id,
+                ),
+            )
+            for sid in src_ids:
+                conn.execute("DELETE FROM term_block_index WHERE block_id = ?", (sid,))
+                conn.execute("DELETE FROM human_review_queue WHERE block_id = ?", (sid,))
+                conn.execute("DELETE FROM blocks WHERE block_id = ?", (sid,))
+
+            compiled = self._compile_glossary_conn(conn)
+            self._index_block_terms(
+                conn,
+                block_id=target_block_id,
+                chapter_id=target.chapter_id,
+                source_text=new_source,
+                target_zh=new_final_zh,
+                compiled_terms=compiled,
+            )
+            updated_row = conn.execute(
+                "SELECT * FROM blocks WHERE block_id = ?", (target_block_id,)
+            ).fetchone()
+            assert updated_row is not None
+            merged_blk = self._row_to_block(updated_row)
+
+        return {
+            "target_block": merged_blk.model_dump(mode="json"),
+            "removed_block_ids": src_ids,
+        }

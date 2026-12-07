@@ -10,6 +10,7 @@ from bookforge.parsers import EpubParser, TriageEngine, get_pdf_parser
 from bookforge.qa import DeterministicQAGate, ImpactTracker
 from bookforge.rebuilders import BilingualHtmlBuilder, EpubRebuilder
 from bookforge.schemas import (
+    BlockKind,
     BookFormat,
     BookManifest,
     BookPhase,
@@ -429,6 +430,210 @@ class BookForgeService:
             "localized_svg": str(out_svg),
             **result,
         }
+
+    # image localization workflow (extract / scan / patch / render)
+    def image_extract(
+        self,
+        book_slug: str,
+        asset_ids: list[str] | None = None,
+        output_path: str | Path | None = None,
+    ) -> dict[str, Any]:
+        from bookforge.visual.image_localizer import ImageLocalizer, save_manifests
+
+        state = self._state(book_slug)
+        book_ir = state.load_book_ir()
+        target_ids = set(asset_ids) if asset_ids else None
+        localizer = ImageLocalizer()
+        manifests = []
+        for asset in book_ir.images:
+            if target_ids is not None and asset.asset_id not in target_ids:
+                continue
+            img_path = state.paths.book_dir / asset.extracted_path
+            if not img_path.exists():
+                continue
+            manifests.append(
+                localizer.extract_regions(
+                    asset_id=asset.asset_id,
+                    image_path=img_path,
+                    pages=asset.pages,
+                )
+            )
+        out_file = Path(output_path).resolve() if output_path else state.paths.image_regions_path
+        save_manifests(manifests, out_file)
+        total_regions = sum(len(m.regions) for m in manifests)
+        return {
+            "book_slug": book_slug,
+            "assets_extracted": len(manifests),
+            "total_regions": total_regions,
+            "regions_path": str(out_file),
+        }
+
+    def image_scan(
+        self,
+        book_slug: str,
+        regions_path: str | Path | None = None,
+        run_ocr_residual: bool = False,
+    ) -> dict[str, Any]:
+        from bookforge.visual.image_localizer import (
+            ImageLocalizer,
+            load_manifests,
+            scan_manifest_defects,
+        )
+
+        state = self._state(book_slug)
+        reg_file = Path(regions_path).resolve() if regions_path else state.paths.image_regions_path
+        manifests = load_manifests(reg_file)
+        localizer = ImageLocalizer() if run_ocr_residual else None
+        book_ir = state.load_book_ir()
+        loc_by_id = {
+            im.asset_id: (state.paths.book_dir / im.localized_path)
+            for im in book_ir.images
+            if im.localized_path
+        }
+        results = []
+        flag_counts: dict[str, int] = {}
+        flagged_assets = 0
+        for m in manifests:
+            item = scan_manifest_defects(
+                m,
+                localized_image_path=loc_by_id.get(m.asset_id),
+                localizer=localizer,
+            )
+            results.append(item)
+            if item["issue_count"] > 0:
+                flagged_assets += 1
+            for iss in item["issues"]:
+                t = str(iss.get("type", "unknown"))
+                flag_counts[t] = flag_counts.get(t, 0) + 1
+        return {
+            "book_slug": book_slug,
+            "regions_path": str(reg_file),
+            "total_assets": len(manifests),
+            "flagged_assets": flagged_assets,
+            "flag_counts": flag_counts,
+            "assets": results,
+        }
+
+    def image_patch(
+        self,
+        book_slug: str,
+        patches: dict[str, list[dict[str, Any]]],
+        regions_path: str | Path | None = None,
+    ) -> dict[str, Any]:
+        from bookforge.visual.image_localizer import (
+            apply_region_patches,
+            load_manifests,
+            save_manifests,
+        )
+
+        state = self._state(book_slug)
+        reg_file = Path(regions_path).resolve() if regions_path else state.paths.image_regions_path
+        manifests = load_manifests(reg_file)
+        summary = apply_region_patches(manifests, patches)
+        save_manifests(manifests, reg_file)
+        return {
+            "book_slug": book_slug,
+            "regions_path": str(reg_file),
+            **summary,
+        }
+
+    def image_render(
+        self,
+        book_slug: str,
+        regions_path: str | Path | None = None,
+        asset_ids: list[str] | None = None,
+    ) -> dict[str, Any]:
+        from bookforge.visual.image_localizer import ImageLocalizer, load_manifests
+
+        state = self._state(book_slug)
+        reg_file = Path(regions_path).resolve() if regions_path else state.paths.image_regions_path
+        manifests = load_manifests(reg_file)
+        target_ids = set(asset_ids) if asset_ids else None
+        localizer = ImageLocalizer()
+        rendered: list[str] = []
+        skipped: list[str] = []
+
+        for m in manifests:
+            if target_ids is not None and m.asset_id not in target_ids:
+                continue
+            has_active = any(
+                not r.keep_original and r.translated_zh.strip() for r in m.regions
+            )
+            if not has_active:
+                skipped.append(m.asset_id)
+                continue
+            out_png = state.paths.localized_assets_dir / f"{m.asset_id}_zh.png"
+            localizer.apply_translations(m, out_png)
+            rel_png = out_png.relative_to(state.paths.book_dir).as_posix()
+            state.update_image_localized_path(asset_id=m.asset_id, localized_path=rel_png)
+            rendered.append(m.asset_id)
+
+        if rendered:
+            BibleStore(state).export_views(include_chapters=True)
+
+        return {
+            "book_slug": book_slug,
+            "regions_path": str(reg_file),
+            "rendered_count": len(rendered),
+            "skipped_count": len(skipped),
+            "rendered_assets": rendered,
+        }
+
+    # transactional block inspection & structural editing
+    def block_inspect(
+        self,
+        book_slug: str,
+        page: int | None = None,
+        chapter_id: str | None = None,
+    ) -> dict[str, Any]:
+        state = self._state(book_slug)
+        blocks = state.inspect_blocks(page=page, chapter_id=chapter_id)
+        return {
+            "book_slug": book_slug,
+            "page": page,
+            "chapter_id": chapter_id,
+            "count": len(blocks),
+            "blocks": [b.model_dump(mode="json") for b in blocks],
+        }
+
+    def block_merge(
+        self,
+        book_slug: str,
+        target_block_id: str,
+        source_block_ids: list[str],
+        separator: str = "\n",
+        merged_zh: str | None = None,
+    ) -> dict[str, Any]:
+        state = self._state(book_slug)
+        res = state.merge_blocks(
+            target_block_id=target_block_id,
+            source_block_ids=source_block_ids,
+            separator=separator,
+            merged_zh=merged_zh,
+        )
+        BibleStore(state).export_views(include_chapters=True)
+        return {"book_slug": book_slug, **res}
+
+    def block_patch(
+        self,
+        book_slug: str,
+        block_id: str,
+        source_text: str | None = None,
+        bbox: tuple[float, float, float, float] | None = None,
+        kind: str | None = None,
+        final_zh: str | None = None,
+    ) -> dict[str, Any]:
+        state = self._state(book_slug)
+        parsed_kind = BlockKind(kind) if kind is not None else None
+        blk = state.patch_block(
+            block_id=block_id,
+            source_text=source_text,
+            bbox=bbox,
+            kind=parsed_kind,
+            final_zh=final_zh,
+        )
+        BibleStore(state).export_views(include_chapters=True)
+        return {"book_slug": book_slug, "block": blk.model_dump(mode="json")}
 
     # status summary
     def status(self, book_slug: str) -> dict[str, Any]:

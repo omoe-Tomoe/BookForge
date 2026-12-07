@@ -141,7 +141,7 @@ class RebuildInput(BaseModel):
     book_slug: str = Field(..., min_length=1)
     formats: list[str] | None = Field(
         default=None,
-        description="Output formats: 'epub', 'pdf', 'overlay_pdf', 'weasyprint_pdf', 'bilingual_html'.",
+        description="Output formats: 'epub', 'pdf', 'overlay_pdf', 'publish_pdf', 'weasyprint_pdf', 'bilingual_html'.",
     )
     force: bool = Field(default=False, description="Bypass QA gate (debugging only; keep False in production).")
     workspace_dir: str | None = Field(default=None)
@@ -153,6 +153,9 @@ class VisualDiffInput(BaseModel):
     book_slug: str = Field(..., min_length=1)
     pages: list[int] | None = Field(default=None, description="1-based page numbers to render (default all).")
     translated_pdf: str | None = Field(default=None, description="Optional explicit translated PDF path.")
+    translated_page_offset: int = Field(
+        default=0, ge=0, description="Front-matter page offset in translated PDF."
+    )
     dpi: int = Field(default=150, ge=72, le=300)
     workspace_dir: str | None = Field(default=None)
 
@@ -178,6 +181,76 @@ class ChartRedrawInput(BaseModel):
     book_slug: str = Field(..., min_length=1)
     asset_id: str = Field(..., min_length=1)
     spec: ChartSpec
+    workspace_dir: str | None = Field(default=None)
+
+
+class ImageExtractInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    book_slug: str = Field(..., min_length=1)
+    asset_ids: list[str] | None = Field(default=None, description="Optional asset_id subset to extract.")
+    output_path: str | None = Field(default=None, description="Optional custom manifest output path.")
+    workspace_dir: str | None = Field(default=None)
+
+
+class ImageScanInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    book_slug: str = Field(..., min_length=1)
+    regions_path: str | None = Field(default=None, description="Optional image regions manifest path.")
+    run_ocr_residual: bool = Field(default=False, description="Run RapidOCR residual kana scan.")
+    workspace_dir: str | None = Field(default=None)
+
+
+class ImagePatchInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    book_slug: str = Field(..., min_length=1)
+    patches: dict[str, list[dict[str, Any]]] = Field(
+        ..., description="Mapping of asset_id -> list of patch actions."
+    )
+    regions_path: str | None = Field(default=None, description="Optional image regions manifest path.")
+    workspace_dir: str | None = Field(default=None)
+
+
+class ImageRenderInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    book_slug: str = Field(..., min_length=1)
+    regions_path: str | None = Field(default=None, description="Optional image regions manifest path.")
+    asset_ids: list[str] | None = Field(default=None, description="Optional asset_id subset to render.")
+    workspace_dir: str | None = Field(default=None)
+
+
+class BlockInspectInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    book_slug: str = Field(..., min_length=1)
+    page: int | None = Field(default=None, ge=1)
+    chapter_id: str | None = Field(default=None)
+    workspace_dir: str | None = Field(default=None)
+
+
+class BlockMergeInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    book_slug: str = Field(..., min_length=1)
+    target_block_id: str = Field(..., min_length=1)
+    source_block_ids: list[str] = Field(..., min_length=1)
+    separator: str = Field(default="\n")
+    merged_zh: str | None = Field(default=None)
+    workspace_dir: str | None = Field(default=None)
+
+
+class BlockPatchInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    book_slug: str = Field(..., min_length=1)
+    block_id: str = Field(..., min_length=1)
+    source_text: str | None = Field(default=None)
+    bbox: tuple[float, float, float, float] | None = Field(default=None)
+    kind: str | None = Field(default=None)
+    final_zh: str | None = Field(default=None)
     workspace_dir: str | None = Field(default=None)
 
 
@@ -363,6 +436,7 @@ def create_mcp_server(default_workspace: str | Path | None = None) -> _BaseMCPSe
                 pages=params.pages,
                 translated_pdf=params.translated_pdf,
                 dpi=params.dpi,
+                translated_page_offset=params.translated_page_offset,
             )
             return _json_str(res.model_dump(mode="json"))
         except Exception as exc:
@@ -406,6 +480,130 @@ def create_mcp_server(default_workspace: str | Path | None = None) -> _BaseMCPSe
                     book_slug=params.book_slug,
                     asset_id=params.asset_id,
                     spec=params.spec,
+                )
+            )
+        except Exception as exc:
+            return _json_str({"error": str(exc)})
+
+    @mcp.tool(
+        name="bookforge_image_extract",
+        annotations=_annotations("Extract Image Text Regions"),
+    )
+    def bookforge_image_extract(params: ImageExtractInput) -> str:
+        """Extract OCR text regions and ink/background colors from book image assets."""
+        try:
+            return _json_str(
+                _svc(params.workspace_dir).image_extract(
+                    book_slug=params.book_slug,
+                    asset_ids=params.asset_ids,
+                    output_path=params.output_path,
+                )
+            )
+        except Exception as exc:
+            return _json_str({"error": str(exc)})
+
+    @mcp.tool(
+        name="bookforge_image_scan",
+        annotations=_annotations("Scan Image Localization Defects", read_only=True),
+    )
+    def bookforge_image_scan(params: ImageScanInput) -> str:
+        """Scan image localization manifest for overlaps, staggered lines, complex backgrounds, and residual kana."""
+        try:
+            return _json_str(
+                _svc(params.workspace_dir).image_scan(
+                    book_slug=params.book_slug,
+                    regions_path=params.regions_path,
+                    run_ocr_residual=params.run_ocr_residual,
+                )
+            )
+        except Exception as exc:
+            return _json_str({"error": str(exc)})
+
+    @mcp.tool(
+        name="bookforge_image_patch",
+        annotations=_annotations("Patch Image Localization Manifest"),
+    )
+    def bookforge_image_patch(params: ImagePatchInput) -> str:
+        """Apply validated surgical patches (update_region|split_region|keep_original|add_region) to image manifest."""
+        try:
+            return _json_str(
+                _svc(params.workspace_dir).image_patch(
+                    book_slug=params.book_slug,
+                    patches=params.patches,
+                    regions_path=params.regions_path,
+                )
+            )
+        except Exception as exc:
+            return _json_str({"error": str(exc)})
+
+    @mcp.tool(
+        name="bookforge_image_render",
+        annotations=_annotations("Render Localized Image Assets"),
+    )
+    def bookforge_image_render(params: ImageRenderInput) -> str:
+        """Render localized Chinese PNGs from manifest and register localized_path in SQLite."""
+        try:
+            return _json_str(
+                _svc(params.workspace_dir).image_render(
+                    book_slug=params.book_slug,
+                    regions_path=params.regions_path,
+                    asset_ids=params.asset_ids,
+                )
+            )
+        except Exception as exc:
+            return _json_str({"error": str(exc)})
+
+    @mcp.tool(
+        name="bookforge_block_inspect",
+        annotations=_annotations("Inspect Semantic Blocks", read_only=True),
+    )
+    def bookforge_block_inspect(params: BlockInspectInput) -> str:
+        """Inspect semantic blocks filtered by page or chapter."""
+        try:
+            return _json_str(
+                _svc(params.workspace_dir).block_inspect(
+                    book_slug=params.book_slug,
+                    page=params.page,
+                    chapter_id=params.chapter_id,
+                )
+            )
+        except Exception as exc:
+            return _json_str({"error": str(exc)})
+
+    @mcp.tool(
+        name="bookforge_block_merge",
+        annotations=_annotations("Merge Split Semantic Blocks"),
+    )
+    def bookforge_block_merge(params: BlockMergeInput) -> str:
+        """Transactionally merge split blocks and recompute bbox, anchors, source_hash, and term index."""
+        try:
+            return _json_str(
+                _svc(params.workspace_dir).block_merge(
+                    book_slug=params.book_slug,
+                    target_block_id=params.target_block_id,
+                    source_block_ids=params.source_block_ids,
+                    separator=params.separator,
+                    merged_zh=params.merged_zh,
+                )
+            )
+        except Exception as exc:
+            return _json_str({"error": str(exc)})
+
+    @mcp.tool(
+        name="bookforge_block_patch",
+        annotations=_annotations("Patch Semantic Block"),
+    )
+    def bookforge_block_patch(params: BlockPatchInput) -> str:
+        """Transactionally update a semantic block's source text, bbox, kind, or translation."""
+        try:
+            return _json_str(
+                _svc(params.workspace_dir).block_patch(
+                    book_slug=params.book_slug,
+                    block_id=params.block_id,
+                    source_text=params.source_text,
+                    bbox=params.bbox,
+                    kind=params.kind,
+                    final_zh=params.final_zh,
                 )
             )
         except Exception as exc:

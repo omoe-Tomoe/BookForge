@@ -1257,8 +1257,16 @@ class PdfOverlayBuilder:
                 }
             )
 
+            for p_idx in range(len(final_doc)):
+                final_doc[p_idx].clean_contents(sanitize=True)
             final_doc.subset_fonts()
-            final_doc.save(str(output_path), garbage=3, deflate=True)
+            final_doc.save(
+                str(output_path),
+                garbage=4,
+                deflate=True,
+                deflate_images=True,
+                deflate_fonts=True,
+            )
         finally:
             if "final_doc" in locals() and not final_doc.is_closed:
                 final_doc.close()

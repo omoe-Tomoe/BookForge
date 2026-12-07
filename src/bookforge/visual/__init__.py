@@ -7,6 +7,10 @@ from bookforge.visual.image_localizer import (
     ImageLocalizationManifest,
     ImageLocalizer,
     ImageTextRegion,
+    apply_region_patches,
+    load_manifests,
+    save_manifests,
+    scan_manifest_defects,
 )
 
 __all__ = [
@@ -17,4 +21,8 @@ __all__ = [
     "ImageLocalizer",
     "ImageTextRegion",
     "VisualDiffRenderer",
+    "apply_region_patches",
+    "load_manifests",
+    "save_manifests",
+    "scan_manifest_defects",
 ]

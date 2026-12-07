@@ -338,3 +338,181 @@ def test_version_sync_and_generic_front_matter_without_author(tmp_path: Path) ->
         assert "原著：" not in cover_text
         assert "Junko Miyakawa" not in cover_text
 
+
+@pytest.mark.unit
+def test_image_scan_patch_render_and_block_surgery_cli(tmp_path: Path) -> None:
+    """Verify image scan/patch/render and transactional block inspect/merge/patch via CLI & service."""
+    import json
+
+    from tests.fixtures.generator import create_sample_tech_pdf
+    from typer.testing import CliRunner
+
+    from bookforge.cli import app as cli_app
+    from bookforge.visual.image_localizer import save_manifests
+
+    runner = CliRunner()
+    ws = tmp_path / "ws"
+    src_pdf = create_sample_tech_pdf(tmp_path / "doc.pdf")
+
+    assert runner.invoke(cli_app, ["init", "-w", str(ws), "--json"]).exit_code == 0
+    assert runner.invoke(cli_app, ["triage", "demo", str(src_pdf), "-w", str(ws), "--json"]).exit_code == 0
+    assert runner.invoke(cli_app, ["ingest", "demo", "-w", str(ws), "--json"]).exit_code == 0
+
+    # Block inspect / patch / merge via CLI
+    res_insp = runner.invoke(cli_app, ["block", "inspect", "demo", "-p", "1", "-w", str(ws), "--json"])
+    assert res_insp.exit_code == 0, res_insp.output
+    blocks_p1 = json.loads(res_insp.output)["blocks"]
+    assert len(blocks_p1) >= 2
+    b0_id, b1_id = blocks_p1[0]["block_id"], blocks_p1[1]["block_id"]
+
+    res_patch = runner.invoke(
+        cli_app,
+        [
+            "block",
+            "patch",
+            "demo",
+            b0_id,
+            "--source-text",
+            "Updated heading with $O(n^2)$",
+            "--bbox",
+            "[50, 60, 400, 90]",
+            "-w",
+            str(ws),
+            "--json",
+        ],
+    )
+    assert res_patch.exit_code == 0, res_patch.output
+    patched_blk = json.loads(res_patch.output)["block"]
+    assert "{{FORMULA_1}}" in patched_blk["protected_text"]
+    assert patched_blk["bbox"] == [50.0, 60.0, 400.0, 90.0]
+
+    res_merge = runner.invoke(
+        cli_app,
+        [
+            "block",
+            "merge",
+            "demo",
+            b0_id,
+            "-s",
+            b1_id,
+            "--merged-zh",
+            "合并后的测试译文 {{FORMULA_1}}。",
+            "-w",
+            str(ws),
+            "--json",
+        ],
+    )
+    assert res_merge.exit_code == 0, res_merge.output
+    merged_res = json.loads(res_merge.output)
+    assert merged_res["removed_block_ids"] == [b1_id]
+    assert "{{FORMULA_1}}" in merged_res["target_block"]["protected_text"]
+
+    # Image scan / patch / render via CLI
+    book_dir = ws / "books" / "demo"
+    sample_img = book_dir / "01_ingest" / "images" / "img_test.png"
+    sample_img.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (300, 180), (255, 255, 255)).save(sample_img)
+
+    # Register synthetic image row if none exists, or pick first extracted image
+    from bookforge.storage import BookProjectPaths, StateManager
+
+    state = StateManager(BookProjectPaths(ws, "demo"))
+    book_ir = state.load_book_ir()
+    target_asset_id = book_ir.images[0].asset_id
+    target_img_path = book_dir / book_ir.images[0].extracted_path
+
+    regions_file = book_dir / "01_ingest" / "image_regions.json"
+    save_manifests(
+        [
+            ImageLocalizationManifest(
+                asset_id=target_asset_id,
+                source_image=str(target_img_path),
+                pages=[1],
+                width=300,
+                height=180,
+                regions=[
+                    ImageTextRegion(
+                        region_id="r_001",
+                        bbox=(10, 10, 150, 70),
+                        line_bboxes=[(10, 10, 120, 30), (50, 45, 150, 70)],
+                        source_text="キャメラ\n指示",
+                        translated_zh="摄影机\n指示",
+                        bg_is_clean=False,
+                    ),
+                    ImageTextRegion(
+                        region_id="r_002",
+                        bbox=(80, 20, 180, 65),
+                        source_text="重複",
+                        translated_zh="重叠区",
+                    ),
+                ],
+            )
+        ],
+        regions_file,
+    )
+
+    res_scan = runner.invoke(cli_app, ["image", "scan", "demo", "-w", str(ws), "--json"])
+    assert res_scan.exit_code == 0, res_scan.output
+    scan_data = json.loads(res_scan.output)
+    assert scan_data["flagged_assets"] == 1
+    assert scan_data["flag_counts"]["complex_bg"] >= 1
+    assert scan_data["flag_counts"]["staggered_x0"] >= 1
+    assert scan_data["flag_counts"]["region_overlap"] >= 1
+
+    patch_payload = {
+        target_asset_id: [
+            {"op": "keep_original", "region_id": "r_002"},
+            {
+                "op": "split_region",
+                "region_id": "r_001",
+                "sub_regions": [
+                    {
+                        "region_id": "r_001a",
+                        "bbox": [10, 10, 120, 32],
+                        "source_text": "キャメラ",
+                        "translated_zh": "摄影机",
+                        "erase_mode": "solid_bg",
+                        "align": "center",
+                    },
+                    {
+                        "region_id": "r_001b",
+                        "bbox": [50, 45, 150, 70],
+                        "source_text": "指示",
+                        "translated_zh": "指示",
+                        "erase_mode": "pill_bg",
+                    },
+                ],
+            },
+            {
+                "op": "update_region",
+                "region_id": "r_001a",
+                "translated_zh": "摄影机表头",
+            },
+            {
+                "op": "add_region",
+                "region": {
+                    "region_id": "r_003",
+                    "bbox": [10, 100, 140, 130],
+                    "source_text": "補足",
+                    "translated_zh": "补充标注",
+                    "erase_mode": "solid_bg",
+                },
+            },
+        ]
+    }
+    patch_file = tmp_path / "patch.json"
+    patch_file.write_text(json.dumps(patch_payload, ensure_ascii=False), encoding="utf-8")
+
+    res_img_patch = runner.invoke(
+        cli_app, ["image", "patch", "demo", "-f", str(patch_file), "-w", str(ws), "--json"]
+    )
+    assert res_img_patch.exit_code == 0, res_img_patch.output
+    assert json.loads(res_img_patch.output)["applied_actions"] == 4
+
+    res_render = runner.invoke(cli_app, ["image", "render", "demo", "-w", str(ws), "--json"])
+    assert res_render.exit_code == 0, res_render.output
+    render_data = json.loads(res_render.output)
+    assert render_data["rendered_count"] == 1
+    assert (book_dir / "05_output" / "localized_assets" / f"{target_asset_id}_zh.png").exists()
+
+

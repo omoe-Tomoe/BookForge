@@ -712,3 +712,181 @@ def save_manifests(manifests: list[ImageLocalizationManifest], path: Path) -> No
 def load_manifests(path: Path) -> list[ImageLocalizationManifest]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     return [ImageLocalizationManifest.model_validate(item) for item in raw]
+
+
+def _box_overlap_area(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> int:
+    ix0 = max(a[0], b[0])
+    iy0 = max(a[1], b[1])
+    ix1 = min(a[2], b[2])
+    iy1 = min(a[3], b[3])
+    return max(0, ix1 - ix0) * max(0, iy1 - iy0)
+
+
+def scan_manifest_defects(
+    manifest: ImageLocalizationManifest,
+    *,
+    localized_image_path: Path | None = None,
+    localizer: ImageLocalizer | None = None,
+) -> dict[str, Any]:
+    """Detect geometric, background, overlap, and optional OCR residual defects for one asset."""
+    issues: list[dict[str, Any]] = []
+    active = [r for r in manifest.regions if not r.keep_original and r.translated_zh.strip()]
+
+    for reg in active:
+        if not reg.bg_is_clean and reg.erase_mode == "default":
+            issues.append(
+                {
+                    "type": "complex_bg",
+                    "region_id": reg.region_id,
+                    "bbox": list(reg.bbox),
+                }
+            )
+        if len(reg.line_bboxes) >= 2:
+            x0s = [lb[0] for lb in reg.line_bboxes]
+            if max(x0s) - min(x0s) > max(18.0, reg.avg_line_height * 1.15):
+                issues.append(
+                    {
+                        "type": "staggered_x0",
+                        "region_id": reg.region_id,
+                        "bbox": list(reg.bbox),
+                        "x0_spread": max(x0s) - min(x0s),
+                    }
+                )
+            sorted_lbs = sorted(reg.line_bboxes, key=lambda b: b[1])
+            gaps = [sorted_lbs[i][1] - sorted_lbs[i - 1][3] for i in range(1, len(sorted_lbs))]
+            if gaps and max(gaps) > max(24.0, reg.avg_line_height * 1.8):
+                issues.append(
+                    {
+                        "type": "wide_line_gap",
+                        "region_id": reg.region_id,
+                        "bbox": list(reg.bbox),
+                        "max_gap": max(gaps),
+                    }
+                )
+
+    for i in range(len(active)):
+        for j in range(i + 1, len(active)):
+            ra, rb = active[i], active[j]
+            ov = _box_overlap_area(ra.bbox, rb.bbox)
+            min_area = min(
+                max(1, (ra.bbox[2] - ra.bbox[0]) * (ra.bbox[3] - ra.bbox[1])),
+                max(1, (rb.bbox[2] - rb.bbox[0]) * (rb.bbox[3] - rb.bbox[1])),
+            )
+            if ov > 0 and (ov / min_area) >= 0.08:
+                issues.append(
+                    {
+                        "type": "region_overlap",
+                        "region_id": ra.region_id,
+                        "other_region_id": rb.region_id,
+                        "overlap_ratio": round(ov / min_area, 3),
+                    }
+                )
+
+    if localized_image_path is not None and localized_image_path.exists() and localizer is not None:
+        kana_re = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")
+        try:
+            rescan = localizer.extract_regions(
+                asset_id=manifest.asset_id,
+                image_path=localized_image_path,
+                pages=manifest.pages,
+            )
+            for det in rescan.regions:
+                if kana_re.search(det.source_text):
+                    issues.append(
+                        {
+                            "type": "residual_kana",
+                            "region_id": det.region_id,
+                            "bbox": list(det.bbox),
+                            "text": det.source_text,
+                        }
+                    )
+        except Exception as exc:
+            issues.append({"type": "ocr_rescan_error", "detail": str(exc)})
+
+    return {
+        "asset_id": manifest.asset_id,
+        "pages": manifest.pages,
+        "active_regions": len(active),
+        "issue_count": len(issues),
+        "issues": issues,
+    }
+
+
+def apply_region_patches(
+    manifests: list[ImageLocalizationManifest],
+    patches: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Apply atomic region patches (update_region, split_region, keep_original, add_region)."""
+    by_id = {m.asset_id: m for m in manifests}
+    patched_assets: list[str] = []
+    applied_actions = 0
+
+    for asset_id, actions in patches.items():
+        manifest = by_id.get(asset_id)
+        if manifest is None:
+            raise KeyError(f"Asset '{asset_id}' not found in image localization manifest.")
+        reg_map = {r.region_id: r for r in manifest.regions}
+        asset_modified = False
+
+        for act in actions:
+            op = str(act.get("op", act.get("action", ""))).strip()
+            if op == "keep_original":
+                rid = str(act["region_id"])
+                if rid not in reg_map:
+                    raise KeyError(f"Region '{rid}' not found in asset '{asset_id}'.")
+                reg_map[rid].keep_original = True
+                applied_actions += 1
+                asset_modified = True
+            elif op == "update_region":
+                rid = str(act["region_id"])
+                if rid not in reg_map:
+                    raise KeyError(f"Region '{rid}' not found in asset '{asset_id}'.")
+                base = reg_map[rid].model_dump()
+                updates = {k: v for k, v in act.items() if k not in ("op", "action", "region_id")}
+                if "updates" in updates and isinstance(updates["updates"], dict):
+                    updates = dict(updates["updates"])
+                base.update(updates)
+                validated = ImageTextRegion.model_validate(base)
+                idx = manifest.regions.index(reg_map[rid])
+                manifest.regions[idx] = validated
+                reg_map[rid] = validated
+                applied_actions += 1
+                asset_modified = True
+            elif op == "add_region":
+                region_data = act.get("region", {k: v for k, v in act.items() if k not in ("op", "action")})
+                new_reg = ImageTextRegion.model_validate(region_data)
+                manifest.regions.append(new_reg)
+                reg_map[new_reg.region_id] = new_reg
+                applied_actions += 1
+                asset_modified = True
+            elif op == "split_region":
+                rid = str(act["region_id"])
+                if rid not in reg_map:
+                    raise KeyError(f"Region '{rid}' not found in asset '{asset_id}'.")
+                parent = reg_map[rid]
+                parent.keep_original = True
+                sub_items = act.get("sub_regions", act.get("regions", []))
+                for idx_sub, sub in enumerate(sub_items):
+                    merged = parent.model_dump()
+                    merged["keep_original"] = False
+                    merged["line_bboxes"] = []
+                    merged["region_id"] = sub.get("region_id", f"{rid}_{chr(97 + idx_sub)}")
+                    merged.update(sub)
+                    new_sub = ImageTextRegion.model_validate(merged)
+                    manifest.regions.append(new_sub)
+                    reg_map[new_sub.region_id] = new_sub
+                applied_actions += 1
+                asset_modified = True
+            else:
+                raise ValueError(
+                    f"Unsupported image patch op '{op}'. Expected update_region|split_region|keep_original|add_region."
+                )
+
+        if asset_modified:
+            patched_assets.append(asset_id)
+
+    return {
+        "patched_assets": patched_assets,
+        "patched_asset_count": len(patched_assets),
+        "applied_actions": applied_actions,
+    }
