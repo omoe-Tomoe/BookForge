@@ -18,6 +18,8 @@ from bookforge.visual.font_registry import FontRegistry
 TIER1_LINE_HEIGHTS: tuple[float, ...] = (1.35, 1.25, 1.15)
 MIN_FONT_SIZE_PT: float = 7.5
 FONT_SHRINK_STEP_PT: float = 0.5
+# Normalize Japanese/rare punctuation glyphs missing from standard Simplified Chinese fonts (e.g. SimHei)
+CJK_OVERLAY_CHAR_NORM = str.maketrans({"\u30fb": "·", "\uff65": "·"})
 
 
 def babeldoc_available() -> bool:
@@ -185,7 +187,7 @@ class PdfOverlayBuilder:
                     assert blk.bbox is not None
                     restored = AnchorProtector.restore(
                         blk.translation.effective_zh.strip(), blk.anchors
-                    )
+                    ).translate(CJK_OVERLAY_CHAR_NORM)
                     html_text = html.escape(restored).replace("\n", "<br/>")
                     rect = pymupdf.Rect(
                         blk.bbox[0],
