@@ -154,6 +154,25 @@ class FontRegistry:
         """Return fast single-face CJK sans font for PyMuPDF overlay + subsetting."""
         return self._find_first(OVERLAY_EMBED_SANS_CANDIDATES)
 
+    def cjk_overlay_serif_pair(self) -> tuple[FontMatch | None, FontMatch | None]:
+        """Return (regular, medium/bold) CJK Songti/Serif font pair matching Mincho/Songti originals."""
+        index = self._build_index()
+        paired = (
+            (("STSONG.TTF", "STSong"), ("STZHONGS.TTF", "STZhongsong")),
+            (("NotoSerifCJKsc-Regular.otf", "Noto Serif CJK SC"), ("NotoSerifCJKsc-Bold.otf", "Noto Serif CJK SC")),
+            (("NotoSerifSC-Regular.ttf", "Noto Serif SC"), ("NotoSerifSC-Bold.ttf", "Noto Serif SC")),
+            (("simsun.ttc", "SimSun"), ("STZHONGS.TTF", "STZhongsong")),
+            (("AdobeSongStd-Light.otf", "Adobe Song Std"), ("STZHONGS.TTF", "STZhongsong")),
+        )
+        for (reg_f, reg_fam), (bold_f, bold_fam) in paired:
+            rp = index.get(reg_f.lower())
+            bp = index.get(bold_f.lower())
+            if rp is not None and bp is not None:
+                return FontMatch(path=rp, family=reg_fam), FontMatch(path=bp, family=bold_fam)
+            if rp is not None:
+                return FontMatch(path=rp, family=reg_fam), FontMatch(path=rp, family=reg_fam)
+        return self.cjk_overlay_pair()
+
     def cjk_overlay_pair(self) -> tuple[FontMatch | None, FontMatch | None]:
         """Return (regular, bold) CJK font pair for publication-grade typographic hierarchy."""
         # Prefer matched Microsoft YaHei Regular + Bold or Noto Sans CJK Regular + Bold when both exist

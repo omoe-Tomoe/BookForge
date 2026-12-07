@@ -262,24 +262,38 @@ def test_publish_front_matter_and_publish_overlay_pdf(tmp_path: Path) -> None:
         glossary=glossary,
     )
     assert res["valid"] is True
-    assert res["front_matter_pages"] == 2
-    assert res["page_count"] == 4
+    assert res["front_matter_pages"] == 0
+    assert res["page_count"] == 2
     assert res["toc_links_inserted"] == 1
     assert res["tier3_overflow_warnings"] == 0
 
     with pymupdf.open(str(out_pdf)) as pdoc:
         toc = pdoc.get_toc()
-        assert len(toc) >= 4  # Cover, Glossary, Ch1, Ch2, + Level-2 ■ topic
+        assert len(toc) >= 3  # Ch1, Ch2, + Level-2 ■ topic
         assert any(level == 2 and "律表基础" in title for level, title, _ in toc)
-        # Verify TOC internal link on PDF page 3 (body page 1) points to PDF page 4 (index 3)
-        links = pdoc[2].get_links()
-        assert any(lnk.get("page") == 3 for lnk in links)
+        # Verify TOC internal link on PDF page 1 (index 0) points to PDF page 2 (index 1)
+        links = pdoc[0].get_links()
+        assert any(lnk.get("page") == 1 for lnk in links)
+        # Verify original footer copyright remained untouched
+        assert "Copyright 2011 Test Author" in pdoc[0].get_text("text")
 
-    # Verify VisualDiffRenderer with translated_page_offset=2 aligns cleanly
+    # Verify optional add_front_matter=True + VisualDiffRenderer(translated_page_offset=2) still works
+    out_fm_pdf = tmp_path / "pub_test_with_fm_zh.pdf"
+    res_fm = PdfOverlayBuilder().rebuild(
+        book_ir=book_ir,
+        book_dir=tmp_path,
+        output_path=out_fm_pdf,
+        publish_edition=True,
+        add_front_matter=True,
+        glossary=glossary,
+    )
+    assert res_fm["front_matter_pages"] == 2
+    assert res_fm["page_count"] == 4
+
     diff_res = VisualDiffRenderer().render_diff(
         book_slug="pub_test",
         source_pdf=src_pdf,
-        translated_pdf=out_pdf,
+        translated_pdf=out_fm_pdf,
         output_dir=tmp_path / "diffs",
         dpi=96,
         translated_page_offset=2,

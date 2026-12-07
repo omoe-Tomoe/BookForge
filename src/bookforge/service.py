@@ -327,7 +327,8 @@ class BookForgeService:
                     target,
                     overflow_report_path=state.paths.layout_overflow_path,
                     glossary=glossary,
-                    localize_chrome=True,
+                    localize_header=True,
+                    localize_footer=False,
                 )
                 outputs["overlay_pdf"] = res
             elif key in ("publish_pdf", "overlay_publish_pdf"):
